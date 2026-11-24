@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHandler, parseWorkflow } from '../src/index.js';
+import { createHandler, parseWorkflow, parseAdjustment } from '../src/index.js';
 
 const validWorkflow = {
   title: 'Prepare Renewable Energy Report',
@@ -80,6 +80,16 @@ function memoryDocuments(store = new Map()) {
     async send(command) {
       const input = command.input;
       if (input.Item) {
+        const previous = store.get(input.Item.clientId);
+        if (input.ConditionExpression) {
+          const expected = input.ExpressionAttributeValues?.[':expected'];
+          const accepted = expected === 0 ? (!previous || previous.revision === undefined || previous.revision === 0) : previous?.revision === expected;
+          if (!accepted) {
+            const error = new Error('stale write');
+            error.name = 'ConditionalCheckFailedException';
+            throw error;
+          }
+        }
         store.set(input.Item.clientId, input.Item);
         return {};
       }
@@ -108,8 +118,9 @@ test('stores and reloads a shared workspace', async () => {
     const saved = await handler({
       httpMethod: 'PUT',
       resource: '/state',
-      requestContext: { identity: { apiKeyId: 'key1' } },
+      requestContext: { authorizer: { claims: { sub: 'test-user-1' } } },
       body: JSON.stringify({
+        revision: 0,
         tasks: [{ id: 'task-1', title: 'Shared workflow', description: 'Keep both clients aligned', steps: [{ id: 's1', text: 'Do the first step', done: true }] }],
         profile: { name: 'Ava' }
       })
@@ -117,7 +128,7 @@ test('stores and reloads a shared workspace', async () => {
     const loaded = await handler({
       httpMethod: 'GET',
       resource: '/state',
-      requestContext: { identity: { apiKeyId: 'key1' } }
+      requestContext: { authorizer: { claims: { sub: 'test-user-1' } } }
     });
     const savedBody = JSON.parse(saved.body);
     const loadedBody = JSON.parse(loaded.body);
@@ -133,8 +144,8 @@ test('stores and reloads a shared workspace', async () => {
     const kept = await handler({
       httpMethod: 'PUT',
       resource: '/state',
-      requestContext: { identity: { apiKeyId: 'key1' } },
-      body: JSON.stringify({ tasks: savedBody.tasks })
+      requestContext: { authorizer: { claims: { sub: 'test-user-1' } } },
+      body: JSON.stringify({ tasks: savedBody.tasks, revision: savedBody.revision })
     });
     assert.equal(JSON.parse(kept.body).profile.name, 'Ava');
   } finally {
@@ -152,6 +163,7 @@ test('rejects an invalid workspace before writing', async () => {
     const response = await createHandler({ send: async () => ({}) }, { documents })({
       httpMethod: 'PUT',
       resource: '/state',
+      requestContext: { authorizer: { claims: { sub: 'test-user-1' } } },
       body: JSON.stringify({ tasks: [{ title: 'Missing id' }] })
     });
     assert.equal(response.statusCode, 400);
@@ -168,10 +180,11 @@ test('stops workflow generation after the daily quota', async () => {
   process.env.STATE_TABLE_NAME = 'taskops-state';
   try {
     const day = new Date().toISOString().slice(0, 10);
-    const documents = memoryDocuments(new Map([[`local#gen#${day}`, { generations: 1000000 }]]));
-    const response = await createHandler({ send: async () => { throw new Error('should not call bedrock'); } }, { documents })(event({
-      goal: 'Plan a project launch'
-    }));
+    const documents = memoryDocuments(new Map([[`test-user-1#gen#${day}`, { generations: 1000000 }]]));
+    const response = await createHandler({ send: async () => { throw new Error('should not call bedrock'); } }, { documents })({
+      ...event({ goal: 'Plan a project launch' }),
+      requestContext: { authorizer: { claims: { sub: 'test-user-1' } } }
+    });
     assert.equal(response.statusCode, 429);
     assert.equal(JSON.parse(response.body).error.code, 'GENERATION_QUOTA');
   } finally {
@@ -239,7 +252,7 @@ test('stores workspaces per Cognito user instead of sharing them', async () => {
       httpMethod: 'PUT',
       resource: '/state',
       requestContext: { authorizer: { claims: { sub } } },
-      body: JSON.stringify({ tasks: [{ id: 'task-1', title }] })
+      body: JSON.stringify({ tasks: [{ id: 'task-1', title }], revision: 0 })
     });
     const get = sub => handler({
       httpMethod: 'GET',
@@ -341,7 +354,7 @@ test('keeps completed steps when the model labels them', async () => {
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
-      steps: ['[DONE] Review derivatives'],
+      steps: ['[DONE] Review derivatives', '[TODO] List the exam topics and learning objectives'],
       instruction: 'Make the remaining work more concrete.'
     })
   });
@@ -380,7 +393,7 @@ test('measures the 140 character step limit after the completion label', async (
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
-      steps: ['[DONE] Review derivatives'],
+      steps: [`[DONE] ${longStep}`],
       instruction: 'Make the remaining work more concrete.'
     })
   });
@@ -446,4 +459,175 @@ test('does not call Jira when the secret is still a placeholder', async () => {
     if (previous == null) delete process.env.JIRA_SECRET_ARN;
     else process.env.JIRA_SECRET_ARN = previous;
   }
+});
+
+
+test('rejects stale workspace revision instead of losing another device’s edits', async () => {
+  const previous = process.env.STATE_TABLE_NAME;
+  process.env.STATE_TABLE_NAME = 'taskops-state';
+  try {
+    const documents = memoryDocuments();
+    const handler = createHandler({ send: async () => ({}) }, { documents });
+    const owner = { authorizer: { claims: { sub: 'user-123' } } };
+    const save = (revision, title) => handler({
+      httpMethod: 'PUT', resource: '/state', requestContext: owner,
+      body: JSON.stringify({ revision, tasks: [{ id: 'task', title, steps: [] }] })
+    });
+    const first = await save(0, 'Initial');
+    assert.equal(first.statusCode, 200);
+    assert.equal(JSON.parse(first.body).revision, 1);
+    const second = await save(1, 'Updated on device A');
+    assert.equal(second.statusCode, 200);
+    const stale = await save(1, 'Stale change from device B');
+    assert.equal(stale.statusCode, 409);
+    assert.equal(JSON.parse(stale.body).error.code, 'WORKSPACE_CONFLICT');
+    const loaded = await handler({ httpMethod: 'GET', resource: '/state', requestContext: owner });
+    assert.equal(JSON.parse(loaded.body).tasks[0].title, 'Updated on device A');
+    assert.equal(JSON.parse(loaded.body).revision, 2);
+  } finally {
+    if (previous == null) delete process.env.STATE_TABLE_NAME;
+    else process.env.STATE_TABLE_NAME = previous;
+  }
+});
+
+test('rejects model adjustments that drop completed steps', () => {
+  const adjusted = JSON.stringify({
+    steps: ['[TODO] Collect sources', '[TODO] Make outline', '[TODO] Write draft', '[TODO] Revise draft', '[TODO] Submit'],
+    tools: []
+  });
+  assert.throws(() => parseAdjustment(adjusted, ['[DONE] Find sources']), /omitted a completed step/);
+});
+
+test('allows marking an existing unfinished step complete in an adjustment', () => {
+  const adjusted = JSON.stringify({
+    steps: ['[DONE] Collect sources', '[DONE] Make outline', '[TODO] Write draft', '[TODO] Revise draft', '[TODO] Submit'],
+    tools: []
+  });
+  assert.equal(parseAdjustment(adjusted, ['[DONE] Collect sources', '[TODO] Make outline']).steps[1].done, true);
+});
+
+
+test('never uses an API key as a user identity when DynamoDB is configured', async () => {
+  const previous = process.env.STATE_TABLE_NAME;
+  process.env.STATE_TABLE_NAME = 'taskops-state';
+  try {
+    let databaseCalled = false;
+    const documents = { send: async () => { databaseCalled = true; return {}; } };
+    const handler = createHandler({ send: async () => ({}) }, { documents });
+    const response = await handler({
+      httpMethod: 'GET', resource: '/state',
+      requestContext: { identity: { apiKeyId: 'shared-api-key' } }
+    });
+    assert.equal(response.statusCode, 401);
+    assert.equal(JSON.parse(response.body).error.code, 'AUTH_REQUIRED');
+    assert.equal(databaseCalled, false);
+  } finally {
+    if (previous == null) delete process.env.STATE_TABLE_NAME;
+    else process.env.STATE_TABLE_NAME = previous;
+  }
+});
+
+
+test('legacy clients can save without a revision and preserve profile', async () => {
+  const previous = process.env.STATE_TABLE_NAME;
+  process.env.STATE_TABLE_NAME = 'taskops-state';
+  try {
+    const documents = memoryDocuments();
+    const handler = createHandler({ send: async () => ({}) }, { documents });
+    const requestContext = { authorizer: { claims: { sub: 'legacy-user' } } };
+    const save = body => handler({ httpMethod: 'PUT', resource: '/state', requestContext, body: JSON.stringify(body) });
+    const first = await save({ tasks: [{ id: 't', title: 'Initial' }], profile: { name: 'Ava' } });
+    assert.equal(first.statusCode, 200);
+    assert.equal(JSON.parse(first.body).revision, 1);
+    const second = await save({ tasks: [{ id: 't', title: 'Edited' }] });
+    assert.equal(second.statusCode, 200);
+    assert.equal(JSON.parse(second.body).revision, 2);
+    assert.equal(JSON.parse(second.body).profile.name, 'Ava');
+  } finally {
+    if (previous == null) delete process.env.STATE_TABLE_NAME;
+    else process.env.STATE_TABLE_NAME = previous;
+  }
+});
+
+test('revision zero upgrades legacy DynamoDB items without a revision', async () => {
+  const previous = process.env.STATE_TABLE_NAME;
+  process.env.STATE_TABLE_NAME = 'taskops-state';
+  try {
+    for (const revision of [undefined, 0]) {
+      const documents = memoryDocuments(new Map([['old-user', { clientId: 'old-user', revision, payload: JSON.stringify({ tasks: [], profile: { name: 'Ava' } }) }]]));
+      const handler = createHandler({ send: async () => ({}) }, { documents });
+      const response = await handler({ httpMethod: 'PUT', resource: '/state', requestContext: { authorizer: { claims: { sub: 'old-user' } } }, body: JSON.stringify({ tasks: [], revision: 0 }) });
+      assert.equal(response.statusCode, 200);
+      assert.equal(JSON.parse(response.body).revision, 1);
+      assert.equal(JSON.parse(response.body).profile.name, 'Ava');
+    }
+  } finally {
+    if (previous == null) delete process.env.STATE_TABLE_NAME;
+    else process.env.STATE_TABLE_NAME = previous;
+  }
+});
+
+test('rejects duplicate step ids and oversized step lists rather than losing data', async () => {
+  const previous = process.env.STATE_TABLE_NAME;
+  process.env.STATE_TABLE_NAME = 'taskops-state';
+  try {
+    const handler = createHandler({ send: async () => ({}) }, { documents: memoryDocuments() });
+    for (const steps of [[{ id: 's', text: 'One' }, { id: 's', text: 'Two' }], Array.from({ length: 31 }, (_, i) => ({ id: `s${i}`, text: 'Step' }))]) {
+      const response = await handler({ httpMethod: 'PUT', resource: '/state', requestContext: { authorizer: { claims: { sub: 'user-1' } } }, body: JSON.stringify({ revision: 0, tasks: [{ id: 't', title: 'Test', steps }] }) });
+      assert.equal(response.statusCode, 400);
+    }
+  } finally {
+    if (previous == null) delete process.env.STATE_TABLE_NAME;
+    else process.env.STATE_TABLE_NAME = previous;
+  }
+});
+
+test('rejects blank labelled adjustment steps without contacting Bedrock', async () => {
+  const handler = createHandler({ send: async () => { assert.fail('Bedrock must not be called'); } });
+  const response = await handler({ httpMethod: 'POST', resource: '/workflow/adjust', body: JSON.stringify({ steps: ['[DONE] '], instruction: 'Revise the plan' }) });
+  assert.equal(response.statusCode, 400);
+});
+
+test('deployed Jira route requires a Cognito subject before reading credentials', async () => {
+  const previous = process.env.STATE_TABLE_NAME;
+  process.env.STATE_TABLE_NAME = 'taskops-state';
+  try {
+    const handler = createHandler({ send: async () => ({}) }, { secrets: { send: async () => { assert.fail('Secrets must not be read'); } } });
+    const response = await handler({ httpMethod: 'POST', resource: '/workflow/jira', requestContext: { identity: { apiKeyId: 'shared' } }, body: JSON.stringify({ title: 'Test', steps: ['Do work'] }) });
+    assert.equal(response.statusCode, 401);
+  } finally {
+    if (previous == null) delete process.env.STATE_TABLE_NAME;
+    else process.env.STATE_TABLE_NAME = previous;
+  }
+});
+
+
+test('conditional writes reject an overlapping save after both requests read the same revision', async () => {
+  const previous = process.env.STATE_TABLE_NAME;
+  process.env.STATE_TABLE_NAME = 'taskops-state';
+  try {
+    const documents = memoryDocuments();
+    const handler = createHandler({ send: async () => ({}) }, { documents });
+    const requestContext = { authorizer: { claims: { sub: 'race-user' } } };
+    const save = (revision, title) => handler({ httpMethod: 'PUT', resource: '/state', requestContext, body: JSON.stringify({ revision, tasks: [{ id: 't', title }] }) });
+    assert.equal((await save(0, 'Initial')).statusCode, 200);
+    const responses = await Promise.all([save(1, 'First edit'), save(1, 'Second edit')]);
+    assert.deepEqual(responses.map(r => r.statusCode).sort(), [200, 409]);
+    assert.equal(documents.store.get('race-user').revision, 2);
+  } finally {
+    if (previous == null) delete process.env.STATE_TABLE_NAME;
+    else process.env.STATE_TABLE_NAME = previous;
+  }
+});
+
+test('rejects Jira exports beyond the supported step limit without reading credentials', async () => {
+  const handler = createHandler({ send: async () => ({}) }, { secrets: { send: async () => { assert.fail('Secrets must not be read'); } } });
+  const response = await handler({ httpMethod: 'POST', resource: '/workflow/jira', body: JSON.stringify({ title: 'Test', steps: Array.from({ length: 13 }, () => 'Do work') }) });
+  assert.equal(response.statusCode, 400);
+});
+
+test('rejects too many model tools and reordered completed steps', () => {
+  const steps = ['[DONE] Collect sources', '[DONE] Make outline', '[TODO] Write draft', '[TODO] Revise draft', '[TODO] Submit'];
+  assert.throws(() => parseAdjustment(JSON.stringify({ steps, tools: ['One', 'Two', 'Three', 'Four', 'Five', 'Six'] }), steps), /too many tools/);
+  assert.throws(() => parseAdjustment(JSON.stringify({ steps: [steps[1], steps[0], ...steps.slice(2)], tools: [] }), steps), /completed step/);
 });
