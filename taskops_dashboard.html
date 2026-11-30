@@ -1566,26 +1566,24 @@
           if(!Array.isArray(steps)||steps.length<1) throw new Error('TaskOps received an invalid plan. Try again.');
           task.steps = steps.map(value => {
             if (typeof value === 'string') {
-              const label = value.match(/^\[(DONE|TODO)\]\s*/i);
-              return {
-                id: uid(),
-                ...unpackStep(value)
-              };
+              return { id: uid(), ...unpackStep(value) };
             }
             if (value && typeof value.text === 'string') {
+              const unpacked = unpackStep(value.text);
               return {
                 id: uid(),
-                text: value.text.trim(),
-                done: value.done === true,
-                timeEstimate: typeof value.timeEstimate === 'string' ? value.timeEstimate.trim() : ''
+                text: unpacked.text,
+                done: value.done === true || unpacked.done,
+                timeEstimate: typeof value.timeEstimate === 'string' && value.timeEstimate.trim() ? value.timeEstimate.trim() : unpacked.timeEstimate
               };
             }
             throw new Error('TaskOps received an invalid step.');
           });
+          if(!task.steps.length) throw new Error('TaskOps received an invalid plan. Try again.');
           if(Array.isArray(result?.plan?.tools)&&result.plan.tools.length) task.tools=[...new Set(result.plan.tools)];
           saveState(); renderSteps(); updateProgress();
           form.elements.instruction.value='';
-          toast('Plan adjusted. Steps were reset for your review.');
+          toast('Plan adjusted. Completed steps were kept.');
         } catch(error) {
           errorMessage.textContent=error.message||'TaskOps could not adjust this plan. Try again.';
         } finally {

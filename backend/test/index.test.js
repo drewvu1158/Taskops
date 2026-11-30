@@ -18,7 +18,11 @@ const validWorkflow = {
 };
 
 function event(body) {
-  return { httpMethod: 'POST', body: JSON.stringify(body) };
+  return {
+    httpMethod: 'POST',
+    body: JSON.stringify(body),
+    requestContext: { authorizer: { sub: 'user-123' } }
+  };
 }
 
 test('sends a validated goal through Bedrock Converse and returns TaskOps data', async () => {
@@ -110,7 +114,7 @@ test('stops workflow generation after the daily quota', async () => {
   process.env.STATE_TABLE_NAME = 'taskops-state';
   try {
     const day = new Date().toISOString().slice(0, 10);
-    const documents = memoryDocuments(new Map([[`local#gen#${day}`, { generations: 1000000 }]]));
+    const documents = memoryDocuments(new Map([[`user-123#gen#${day}`, { generations: 1000000 }]]));
     const response = await createHandler({ send: async () => { throw new Error('should not call bedrock'); } }, { documents })(event({
       goal: 'Plan a project launch'
     }));
@@ -195,6 +199,7 @@ test('adjusts an existing plan with Bedrock and returns updated steps', async ()
   const response = await createHandler(bedrock)({
     httpMethod: 'POST',
     resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
@@ -223,6 +228,121 @@ test('rejects an invalid adjust instruction before invoking Bedrock', async () =
   assert.equal(response.statusCode, 400);
   assert.equal(body.error.code, 'INVALID_REQUEST');
   assert.equal(called, false);
+});
+
+test('keeps completed steps when the model labels them', async () => {
+  let commandInput;
+  const bedrock = {
+    async send(command) {
+      commandInput = command.input;
+      return {
+        output: { message: { content: [{ text: JSON.stringify({
+          steps: [
+            '[DONE] Review derivatives',
+            '[DONE] List the exam topics and learning objectives',
+            '[TODO] Gather practice problems for limits and derivatives',
+            '[TODO] Complete 15 focused derivative problems',
+            '[TODO] Run a timed self-test under exam conditions'
+          ],
+          tools: ['Desmos']
+        }) }] } },
+        usage: { inputTokens: 300, outputTokens: 180 }
+      };
+    }
+  };
+
+  const response = await createHandler(bedrock)({
+    httpMethod: 'POST',
+    resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
+    body: JSON.stringify({
+      title: 'Calculus 1 Review',
+      category: 'study',
+      steps: ['[DONE] Review derivatives'],
+      instruction: 'Make the remaining work more concrete.'
+    })
+  });
+  const body = JSON.parse(response.body);
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(body.plan.steps[0], { text: 'Review derivatives', done: true });
+  assert.equal(body.plan.steps[2].done, false);
+  assert.equal(body.plan.steps.length, 5);
+  assert.match(commandInput.messages[0].content[0].text, /\[DONE\] Review derivatives/);
+});
+
+test('measures the 140 character step limit after the completion label', async () => {
+  const longStep = 'a'.repeat(140);
+  const bedrock = {
+    async send() {
+      return {
+        output: { message: { content: [{ text: JSON.stringify({
+          steps: [
+            `[DONE] ${longStep}`,
+            '[TODO] Gather practice problems for limits and derivatives',
+            '[TODO] Complete 15 focused derivative problems',
+            '[TODO] Review mistakes and revisit weak concepts',
+            '[TODO] Run a timed self-test under exam conditions'
+          ],
+          tools: []
+        }) }] } },
+        usage: {}
+      };
+    }
+  };
+
+  const response = await createHandler(bedrock)({
+    httpMethod: 'POST',
+    resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
+    body: JSON.stringify({
+      title: 'Calculus 1 Review',
+      category: 'study',
+      steps: ['[DONE] Review derivatives'],
+      instruction: 'Make the remaining work more concrete.'
+    })
+  });
+  const body = JSON.parse(response.body);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(body.plan.steps[0].text.length, 140);
+  assert.equal(body.plan.steps[0].done, true);
+});
+
+test('rejects an adjusted step that is too long once the label is removed', async () => {
+  const bedrock = {
+    async send() {
+      return {
+        output: { message: { content: [{ text: JSON.stringify({
+          steps: [
+            `[TODO] ${'b'.repeat(141)}`,
+            '[TODO] Gather practice problems for limits and derivatives',
+            '[TODO] Complete 15 focused derivative problems',
+            '[TODO] Review mistakes and revisit weak concepts',
+            '[TODO] Run a timed self-test under exam conditions'
+          ],
+          tools: []
+        }) }] } },
+        usage: {}
+      };
+    }
+  };
+
+  const response = await createHandler(bedrock)({
+    httpMethod: 'POST',
+    resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
+    body: JSON.stringify({
+      title: 'Calculus 1 Review',
+      category: 'study',
+      steps: ['[DONE] Review derivatives'],
+      instruction: 'Make the remaining work more concrete.'
+    })
+  });
+  const body = JSON.parse(response.body);
+
+  assert.equal(response.statusCode, 502);
+  assert.equal(body.error.code, 'MODEL_RESPONSE_INVALID');
 });
 
 test('does not call Jira when the secret is still a placeholder', async () => {

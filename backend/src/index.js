@@ -104,7 +104,7 @@ function clientId(event) {
     return sub;
   }
 
-  throw new Error('The request has no verified user ID.');
+  throw new IntegrationError('Sign in before using TaskOps.', 401, 'AUTH_REQUIRED');
 }
 
 function readBody(event, maxBytes) {
@@ -159,6 +159,15 @@ function cleanText(value, max) {
   return value.replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+const STEP_LABEL = /^\s*\[(done|todo)\]\s*/i;
+
+export function splitStepLabel(value) {
+  const raw = typeof value === 'string' ? value : '';
+  const match = raw.match(STEP_LABEL);
+  if (!match) return { text: raw, done: false };
+  return { text: raw.slice(match[0].length), done: match[1].toLowerCase() === 'done' };
+}
+
 export function parseAdjustment(text) {
   if (typeof text !== 'string') throw new ModelResponseError('Model returned no text.');
   const firstBrace = text.indexOf('{');
@@ -182,8 +191,11 @@ export function parseAdjustment(text) {
     throw new ModelResponseError('Model returned invalid tools.');
   }
 
-  const steps = parsed.steps.map((step, index) => cleanString(step, `steps[${index}]`, 3, 140));
-  if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) {
+  const steps = parsed.steps.map((step, index) => {
+    const { text, done } = splitStepLabel(step);
+    return { text: cleanString(text, `steps[${index}]`, 3, 140), done };
+  });
+  if (new Set(steps.map(step => step.text.toLowerCase())).size !== steps.length) {
     throw new ModelResponseError('Model returned duplicate steps.');
   }
   const tools = (Array.isArray(parsed.tools) ? parsed.tools : []).slice(0, 5).map((tool, index) => cleanString(tool, `tools[${index}]`, 2, 60));
@@ -201,8 +213,11 @@ function parseAdjustRequest(event) {
     throw new RequestError('steps must contain between 1 and 30 steps.');
   }
   const steps = body.steps.map((step, index) => {
-    const text = cleanText(step, 140);
+    const text = cleanText(step, 150);
     if (!text) throw new RequestError(`steps[${index}] is empty.`);
+    if (splitStepLabel(text).text.length > 140) {
+      throw new RequestError(`steps[${index}] is longer than 140 characters.`);
+    }
     return text;
   });
   const title = cleanText(body.title, 80) || 'Untitled task';

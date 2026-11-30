@@ -4,7 +4,9 @@ param(
   [string]$AllowedOrigin = '*',
   [int]$DailyQuota = 100,
   [int]$ApiDailyQuota = 10000,
-  [string]$AlarmEmail = ''
+  [string]$AlarmEmail = '',
+  [string]$SupabaseUrl = 'https://vcvpegkrjrsgadpjpwan.supabase.co',
+  [string]$SupabasePublishableKey = 'sb_publishable_WbjLCEeEfD1ep6Cmj5-HnQ_-rBrT5qa'
 )
 
 $ErrorActionPreference = 'Continue' # Native aws.exe stderr progress output must not terminate the script; failures are caught via $LASTEXITCODE below.

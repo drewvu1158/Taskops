@@ -72,10 +72,12 @@ Existing workspace items remain in the DynamoDB table, which is also used for th
 `POST /workflow/adjust` revises an existing workflow to satisfy an instruction (for example, “make it doable in under 2 hours”). The request carries the task's title, category, current steps, and the instruction; the response replaces the plan rather than appending to it:
 
 ```json
-{ "plan": { "steps": ["..."], "tools": ["..."] } }
+{ "plan": { "steps": [{ "text": "...", "done": true }], "tools": ["..."] } }
 ```
 
-Model output is validated the same way as workflow generation (5–9 ordered steps, no duplicates, 0–5 tools). Each adjustment consumes one unit of the per-user daily generation cap. In the dashboard this lives under **Adjust plan with AI** inside the task workspace; applying a plan resets step completion for review.
+Steps are sent to the model as strings labelled `[DONE]` or `[TODO]`, and the model returns them the same way. Lambda strips the label before returning, so the response carries `done` as a boolean instead of leaking marker text into the interface. A `[DONE]` step keeps its original position, and a step's 140-character limit is measured after the label is removed.
+
+Model output is validated the same way as workflow generation (5–9 ordered steps, no duplicates, 0–5 tools). Each adjustment consumes one unit of the per-user daily generation cap. In the dashboard this lives under **Adjust plan with AI** inside the task workspace; applying a plan keeps the completion state of finished steps instead of resetting everything.
 
 ## Jira export
 
@@ -110,6 +112,40 @@ The stack creates two CloudWatch alarms on the workflow Lambda:
 - `Throttles` sum ≥ 1 in 5 minutes
 
 Missing metric data does not alarm. Pass `-AlarmEmail` to notify; otherwise the alarms are visible in the CloudWatch console only.
+
+## Delegated deploy access
+
+A teammate can deploy without holding account credentials the owner cannot revoke. The stack owner creates one IAM user with a policy that allows deployment but denies the destructive operations:
+
+```powershell
+aws iam create-policy --policy-name taskops-deploy-access --policy-document file://taskops-deploy-policy.json
+aws iam create-user --user-name taskops-deploy-partner
+aws iam attach-user-policy --user-name taskops-deploy-partner --policy-arn arn:aws:iam::<account>:policy/taskops-deploy-access
+aws iam create-access-key --user-name taskops-deploy-partner
+aws cloudformation update-termination-protection --stack-name taskops-bedrock --enable-termination-protection
+aws dynamodb update-continuous-backups --table-name taskops-bedrock-state --point-in-time-recovery-specification PointInTimeRecoveryEnabled=true
+```
+
+The policy allows the services `deploy.ps1` needs (CloudFormation, S3, IAM roles, Lambda, API Gateway, DynamoDB, Cognito, Secrets Manager, CloudWatch, SNS) and explicitly denies:
+
+- `cloudformation:DeleteStack`, `dynamodb:DeleteTable`, `cognito-idp:DeleteUserPool`, `s3:DeleteBucket`
+- creating users, access keys, or login profiles, and editing user policies
+- `secretsmanager:GetSecretValue`, so the delegated user cannot read the Jira token
+- account, billing, and Organizations actions
+
+An explicit `Deny` beats any `Allow`, so this holds even though the allow list is broad. Deploy rights still require creating roles and functions, so the policy is not a true least-privilege boundary: treat it as "can deploy and break the app, cannot delete the stack, the data, or the account."
+
+Cut access off at any time, with or without restoring it later:
+
+```powershell
+./revoke-deploy-access.ps1            # deactivate keys and detach the policy
+./revoke-deploy-access.ps1 -Restore   # re-enable both
+```
+
+IAM changes can take up to a minute to propagate. Revoking access does not undo code already deployed, and a deploy interrupted mid-flight can leave the stack in `UPDATE_ROLLBACK`.
+
+Because this account belongs to one student and spends that student's credits, the alternative is preferable when the teammate has their own AWS account: run `./deploy.ps1` against a separate stack instead of sharing deployment rights. See `revoke-deploy-access.ps1` for the teardown path.
+
 
 ## AWS Budgets alert
 

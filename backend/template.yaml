@@ -130,7 +130,7 @@ Resources:
               items:
                 type: string
                 minLength: 1
-                maxLength: 140
+                maxLength: 150
 
   SupabaseAuthFunction:
     Type: AWS::Serverless::Function
