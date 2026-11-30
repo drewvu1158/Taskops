@@ -249,8 +249,9 @@
     .workspace-summary p { margin:6px 0 0; color:var(--muted); font-size:13px; }
     .workspace-summary .field { font-family:var(--serif); font-size:20px; }
     .steps { display:grid; gap:0; border-top:1px solid var(--line); }
-    .step { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:9px; padding:8px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; }
+    .step { display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto; align-items:center; gap:9px; padding:8px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; }
     .step input[type=checkbox] { width:15px; height:15px; accent-color:var(--accent); }
+    .step-time { color:var(--accent); white-space:nowrap; font-size:12px; }
     .step input[type=text] { width:100%; padding:6px 4px; border:1px solid transparent; border-radius:4px; color:var(--text); background:transparent; }
     .step input[type=text]:focus { border-color:var(--line-strong); background:var(--surface); }
     .step.done input[type=text] { color:var(--faint); text-decoration:line-through; }
@@ -375,7 +376,7 @@
       <header class="landing-hero">
         <div>
           <h1 class="landing-title">From a sentence to a finished plan.</h1>
-          <p class="landing-sub">Describe the outcome. TaskOps writes the steps, keeps the workspace on your account, and can send the result to Jira.</p>
+          <p class="landing-sub">Describe the outcome. TaskOps writes the steps, saves this workspace in your browser during the storage migration, and can send the result to Jira.</p>
           <div class="landing-cta"><button class="btn primary big" id="heroGetStarted" type="button">Create account</button><button class="btn ghost big" id="heroSignIn" type="button">Sign in</button></div>
         </div>
         <div class="preview" aria-hidden="true">
@@ -396,7 +397,7 @@
         <article class="feature"><span class="idx">01</span><div><h3>Generate a workflow</h3><p>A goal becomes five to nine ordered steps, with tools that actually exist.</p></div></article>
         <article class="feature"><span class="idx">02</span><div><h3>Revise in plain language</h3><p>“Make this fit in two hours” rewrites the plan. Completion resets so you can review it.</p></div></article>
         <article class="feature"><span class="idx">03</span><div><h3>Move work on a board</h3><p>Drag a card between Not started, In progress, and Completed. The checkboxes follow.</p></div></article>
-        <article class="feature"><span class="idx">04</span><div><h3>Keep it on your account</h3><p>Sign-in is Amazon Cognito. The workspace is stored under your user, not a shared document.</p></div></article>
+        <article class="feature"><span class="idx">04</span><div><h3>Keep your work</h3><p>Sign-in currently uses Supabase. Your workspace is saved in this browser while cloud sync is being replaced.</p></div></article>
         <article class="feature"><span class="idx">05</span><div><h3>Stay on the page</h3><p>The same account works in the Chrome overlay, so a plan does not require leaving the tab.</p></div></article>
         <article class="feature"><span class="idx">06</span><div><h3>Send it to Jira</h3><p>One action creates an epic and a child issue for each step.</p></div></article>
       </section>
@@ -404,7 +405,7 @@
       <div class="landing-steps" aria-label="How it works">
         <div class="landing-step"><div class="num">01</div><h3>Write the goal</h3><p>One sentence is enough. Category and priority are optional.</p></div>
         <div class="landing-step"><div class="num">02</div><h3>Work the steps</h3><p>Check them off, edit the wording, or ask for a shorter plan.</p></div>
-        <div class="landing-step"><div class="num">03</div><h3>Keep the record</h3><p>Progress syncs to your account and stays cached in this browser.</p></div>
+        <div class="landing-step"><div class="num">03</div><h3>Keep the record</h3><p>Progress is saved in this browser. Download a backup from Settings before changing devices.</p></div>
       </div>
 
       <div class="landing-band">
@@ -420,7 +421,7 @@
     <section class="auth-card" role="dialog" aria-modal="true" aria-labelledby="authTitle">
       <div class="auth-brand"><h1 id="authTitle">TaskOps</h1></div>
       <button class="link-button" id="authBackHome" type="button" style="margin:-6px 0 14px">← Back to home</button>
-      <p class="auth-lead">Sign in to sync your tasks and profile privately with AWS. Your data stays scoped to your account.</p>
+      <p class="auth-lead">Sign in to use TaskOps AI and Jira. Tasks and profile are saved in this browser while cloud sync is being replaced.</p>
       <div class="auth-tabs" role="tablist" aria-label="Sign in or create account">
         <button class="auth-tab active" id="tabSignIn" type="button" role="tab" aria-selected="true">Sign in</button>
         <button class="auth-tab" id="tabSignUp" type="button" role="tab" aria-selected="false">Create account</button>
@@ -436,38 +437,81 @@
 
       <form class="auth-form" id="signUpForm" novalidate hidden>
         <div><label for="signUpEmail">Email</label><input class="field" id="signUpEmail" name="email" type="email" autocomplete="email" required placeholder="you@example.com"></div>
-        <div><label for="signUpPassword">Password</label><input class="field" id="signUpPassword" name="password" type="password" autocomplete="new-password" required minlength="8" placeholder="8+ characters, with upper, lower & number"></div>
+        <div><label for="signUpPassword">Password</label><input class="field" id="signUpPassword" name="password" type="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters"></div>
         <p class="auth-error" id="signUpError" role="alert"></p>
         <button class="btn primary" id="signUpSubmit" type="submit">Create account</button>
       </form>
 
       <form class="auth-form" id="confirmForm" novalidate hidden>
-        <p class="auth-lead" style="margin:0">We emailed a verification code to <b id="confirmEmail"></b>. Enter it below to finish creating your account.</p>
-        <div><label for="confirmCode">Verification code</label><input class="field" id="confirmCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required maxlength="6" placeholder="123456"></div>
+        <p class="auth-lead" style="margin:0">
+          Check the inbox for <b id="confirmEmail"></b>
+          and click the confirmation link.
+        </p>
+
         <p class="auth-error" id="confirmError" role="alert"></p>
         <p class="auth-info" id="confirmInfo" role="status"></p>
-        <button class="btn primary" id="confirmSubmit" type="submit">Confirm email</button>
-        <div class="auth-links"><button class="link-button" id="resendCode" type="button">Resend code</button><button class="link-button" id="confirmBackToSignIn" type="button">Back to sign in</button></div>
+
+        <div class="auth-links">
+          <button class="link-button" id="resendCode" type="button">
+            Resend confirmation email
+          </button>
+          <button class="link-button" id="confirmBackToSignIn" type="button">
+            Back to sign in
+          </button>
+        </div>
       </form>
 
       <form class="auth-form" id="forgotForm" novalidate hidden>
-        <p class="auth-lead" style="margin:0">Enter your email and we will send a password reset code.</p>
-        <div><label for="forgotEmail">Email</label><input class="field" id="forgotEmail" name="email" type="email" autocomplete="email" required placeholder="you@example.com"></div>
+        <p class="auth-lead" style="margin:0">
+          Enter your email and we will send a password reset link.
+        </p>
+
+        <div>
+          <label for="forgotEmail">Email</label>
+          <input class="field" id="forgotEmail" name="email"
+                 type="email" autocomplete="email"
+                 required placeholder="you@example.com">
+        </div>
+
         <p class="auth-error" id="forgotError" role="alert"></p>
-        <button class="btn primary" id="forgotSubmit" type="submit">Send reset code</button>
-        <div class="auth-links"><button class="link-button" id="forgotBackToSignIn" type="button">Back to sign in</button></div>
+
+        <button class="btn primary" id="forgotSubmit" type="submit">
+          Send reset link
+        </button>
+
+        <div class="auth-links">
+          <button class="link-button" id="forgotBackToSignIn" type="button">
+            Back to sign in
+          </button>
+        </div>
       </form>
 
       <form class="auth-form" id="resetForm" novalidate hidden>
-        <p class="auth-lead" style="margin:0">Enter the code we emailed to <b id="resetEmail"></b> and choose a new password.</p>
-        <div><label for="resetCode">Reset code</label><input class="field" id="resetCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required maxlength="6" placeholder="123456"></div>
-        <div><label for="resetPassword">New password</label><input class="field" id="resetPassword" name="password" type="password" autocomplete="new-password" required minlength="8" placeholder="8+ characters, with upper, lower & number"></div>
+        <p class="auth-lead" style="margin:0">
+          Choose a new password.
+        </p>
+
+        <div>
+          <label for="resetPassword">New password</label>
+          <input class="field" id="resetPassword" name="password"
+                 type="password" autocomplete="new-password"
+                 required minlength="8" placeholder="At least 8 characters">
+        </div>
+
         <p class="auth-error" id="resetError" role="alert"></p>
-        <button class="btn primary" id="resetSubmit" type="submit">Reset password</button>
-        <div class="auth-links"><button class="link-button" id="resetBackToSignIn" type="button">Back to sign in</button></div>
+
+        <button class="btn primary" id="resetSubmit" type="submit">
+          Reset password
+        </button>
+
+        <div class="auth-links">
+          <button class="link-button" id="resetBackToSignIn" type="button">
+            Back to sign in
+          </button>
+        </div>
       </form>
 
-      <p class="auth-foot">Secured by Amazon Cognito · Data stored in Amazon DynamoDB · <button class="link-button theme-toggle" type="button" aria-pressed="false">Dark</button></p>
+      <p class="auth-foot">Sign-in through Supabase · Workspace saved in this browser · <button class="link-button theme-toggle" type="button" aria-pressed="false">Dark</button></p>
     </section>
   </div>
 
@@ -481,7 +525,7 @@
       <button class="nav-button" data-view="analytics"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Analytics</button>
       <button class="nav-button" data-view="settings"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.97 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.52-1.03H3v-4h.08A1.7 1.7 0 0 0 4.6 8.97a1.7 1.7 0 0 0-.34-1.88L4.2 7.03 7.03 4.2l.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 10 3.08V3h4v.08a1.7 1.7 0 0 0 1.03 1.52 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06a1.7 1.7 0 0 0-.34 1.88A1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15z"/></svg>Settings</button>
     </nav>
-    <div class="sidebar-footer"><div class="storage-note"><span>◉</span><span>Your workspace syncs through TaskOps and stays cached in this browser.</span></div></div>
+    <div class="sidebar-footer"><div class="storage-note"><span>◉</span><span>Your workspace is saved in this browser while cloud sync is unavailable.</span></div></div>
   </aside>
 
   <header class="topbar">
@@ -504,6 +548,7 @@
             <div class="form-group"><label for="taskTitle">Task name (optional)</label><input class="field" id="taskTitle" name="title" maxlength="80" placeholder="We'll use a short version of your goal"></div>
             <div class="form-group"><label for="priority">Priority</label><select class="select" id="priority" name="priority"><option value="medium">Medium</option><option value="high">High</option><option value="low">Low</option></select></div>
             <div class="form-group"><label for="dueDate">Due date</label><input class="field" id="dueDate" name="due" type="date"></div>
+            <div class="form-group"><label for="startDate">Start date</label><input class="field" id="startDate" name="start" type="date"></div>
             <div class="form-group"><label for="category">Workflow type</label><select class="select" id="category" name="category"><option value="auto">Detect automatically</option><option value="research">Research & writing</option><option value="study">Study & learning</option><option value="development">Software project</option><option value="planning">Planning & organization</option></select></div>
           </div>
           <p class="form-error" id="createError" role="alert" aria-live="polite"></p>
@@ -512,11 +557,35 @@
       </section>
     </div>
   </template>
-
+  
   <script src="taskops-config.js"></script>
+  <script src="supabase-config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script>
   (() => {
     'use strict';
+     const supabaseSettings = window.TASKOPS_SUPABASE_CONFIG;
+
+    const supabaseClient = window.supabase.createClient(
+      supabaseSettings.url,
+      supabaseSettings.publishableKey,
+      {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+          flowType: 'implicit'
+        }
+      }
+    );
+
+    const authRedirectUrl =
+      window.location.origin + window.location.pathname;
+
+    let cachedSession = null;
+    let recoveryMode =
+      new URLSearchParams(window.location.hash.slice(1))
+        .get('type') === 'recovery';
     const STORAGE_KEY = 'taskops.workspace.v1';
     function storageKey() { const s = readAuth(); return s?.sub ? `${STORAGE_KEY}.${s.sub}` : STORAGE_KEY; }
     const plans = {
@@ -556,245 +625,353 @@
     }
     document.querySelectorAll('.theme-toggle').forEach(button => button.addEventListener('click', () => applyTheme(currentTheme() === 'dark' ? 'light' : 'dark')));
     applyTheme(currentTheme(), false);
-    const AUTH_KEY = 'taskops.auth.v1';
-    function cognitoConfig() {
-      const c = (window.TASKOPS_CONFIG || {}).cognito;
-      return c && c.userPoolId && c.clientId && c.region ? c : null;
-    }
-    async function cognitoRequest(action, payload) {
-      const cfg = cognitoConfig();
-      if (!cfg) throw new Error('Sign-in is not configured. Re-run the backend deploy to enable Amazon Cognito.');
-      let response;
-      try {
-        response = await fetch(`https://cognito-idp.${cfg.region}.amazonaws.com/`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-amz-json-1.1', 'X-Amz-Target': `AWSCognitoIdentityProviderService.${action}` },
-          body: JSON.stringify(payload)
-        });
-      } catch (_) {
-        throw new Error('TaskOps could not reach Amazon Cognito. Check your connection and try again.');
-      }
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const headerType = response.headers.get('x-amzn-ErrorType')?.split(':')[0] || '';
-        const code = String(body?.__type || headerType || '').split('#').pop();
-        const cognitoMessage = body?.message || body?.Message || response.headers.get('x-amzn-ErrorMessage') || '';
-        const messages = {
-          IncorrectUsernamePasswordException: 'Incorrect email or password.',
-          UserNotFoundException: 'Incorrect email or password.',
-          NotAuthorizedException: 'Incorrect email or password, or your session expired.',
-          UserNotConfirmedException: 'Please confirm your email before signing in.',
-          UsernameExistsException: 'An account with that email already exists.',
-          InvalidPasswordException: 'Password must be at least 8 characters and include an uppercase letter, a lowercase letter, and a number.',
-          InvalidParameterException: 'Check the details and try again.',
-          CodeMismatchException: 'That code is not valid. Check the email and try again.',
-          ExpiredCodeException: 'That code has expired. Request a new one.',
-          LimitExceededException: 'Too many attempts. Wait a moment and try again.',
-          TooManyRequestsException: 'Too many attempts. Wait a moment and try again.',
-          CodeDeliveryFailureException: 'Cognito could not send the verification email. Try again or ask the account owner to check the sender.',
-          PasswordResetRequiredException: 'You need to reset your password before signing in.'
-        };
-        const error = new Error(messages[code] || cognitoMessage || `Amazon Cognito rejected the request (${code || 'unknown error'}).`);
-        error.code = code;
-        throw error;
-      }
-      return body;
-    }
-    function decodeJwtSub(token) {
-      try {
-        const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-        const json = decodeURIComponent(atob(part).split('').map(ch => '%' + ('00' + ch.charCodeAt(0).toString(16)).slice(-2)).join(''));
-        return JSON.parse(json)?.sub || null;
-      } catch (_) { return null; }
-    }
-    function readAuth() { try { const s = JSON.parse(localStorage.getItem(AUTH_KEY)); return s && s.idToken && s.sub ? s : null; } catch (_) { return null; } }
-    function writeAuth(session) { try { localStorage.setItem(AUTH_KEY, JSON.stringify(session)); } catch (_) {} }
-    function clearAuth() { try { localStorage.removeItem(AUTH_KEY); } catch (_) {} }
-    function sessionFromResult(email, result, previousRefreshToken) {
-      const idToken = result?.AuthenticationResult?.IdToken;
-      if (!idToken) return null;
+    function readAuth() {
+      if (!cachedSession?.user) return null;
+
       return {
-        email,
-        sub: decodeJwtSub(idToken),
-        idToken,
-        refreshToken: result?.AuthenticationResult?.RefreshToken || previousRefreshToken,
-        expiresAt: Date.now() + ((result?.AuthenticationResult?.ExpiresIn || 3600) * 1000)
+        sub: cachedSession.user.id,
+        email: cachedSession.user.email
       };
     }
-    async function establishSession(email, password) {
-      const cfg = cognitoConfig();
-      const result = await cognitoRequest('InitiateAuth', { AuthFlow: 'USER_PASSWORD_AUTH', ClientId: cfg.clientId, AuthParameters: { USERNAME: email, PASSWORD: password } });
-      const session = sessionFromResult(email, result, null);
-      if (!session) throw new Error('Amazon Cognito did not return a session.');
-      writeAuth(session);
-      return session;
-    }
-    async function refreshSession() {
-      const cfg = cognitoConfig();
-      const current = readAuth();
-      if (!cfg || !current?.refreshToken) return null;
-      try {
-        const result = await cognitoRequest('InitiateAuth', { AuthFlow: 'REFRESH_TOKEN_AUTH', ClientId: cfg.clientId, AuthParameters: { REFRESH_TOKEN: current.refreshToken } });
-        const session = sessionFromResult(current.email, result, current.refreshToken);
-        if (!session) return null;
-        writeAuth(session);
-        return session;
-      } catch (_) {
-        clearAuth();
-        return null;
-      }
-    }
+
     async function currentSession() {
-      const current = readAuth();
-      if (!current) return null;
-      if (Date.now() > current.expiresAt - 60000) return refreshSession();
-      return current;
+      const { data, error } = await supabaseClient.auth.getSession();
+      if (error) throw error;
+
+      cachedSession = data.session;
+      return cachedSession;
     }
+
     async function authHeaders() {
       const session = await currentSession();
-      return session?.idToken ? { Authorization: `Bearer ${session.idToken}` } : {};
-    }
-    function setSignOutVisible(visible) { document.getElementById('topSignOut').hidden = !visible; }
-    function handleUnauthorized() {
-      clearAuth();
-      setSignOutVisible(false);
-      if (cognitoConfig()) {
-        showAuthScreen('signIn');
-        toast('Your session expired. Sign in again to keep syncing.');
-      } else {
-        toast('Cloud sign-in needs the backend redeployed. Continuing with this device only.');
+
+      if (!session?.access_token) {
+        throw new Error('Please sign in first.');
       }
+
+      return {
+        Authorization: `Bearer ${session.access_token}`
+      };
     }
+
+    function setSignOutVisible(visible) {
+      document.getElementById('topSignOut').hidden = !visible;
+    }
+
+    function handleUnauthorized() {
+      toast(
+        'The AWS API rejected this session. Check that its authorizer ' +
+        'has been updated to accept Supabase accounts.'
+      );
+    }
+
     const authScreen = document.getElementById('authScreen');
     const landingScreen = document.getElementById('landingScreen');
-    function showLanding() { landingScreen.hidden = false; authScreen.hidden = true; }
-    function hideLanding() { landingScreen.hidden = true; }
-    const authPanels = { signIn: 'signInForm', signUp: 'signUpForm', confirm: 'confirmForm', forgot: 'forgotForm', reset: 'resetForm' };
+
+    function showLanding() {
+      landingScreen.hidden = false;
+      authScreen.hidden = true;
+    }
+
+    function hideLanding() {
+      landingScreen.hidden = true;
+    }
+
+    const authPanels = {
+      signIn: 'signInForm',
+      signUp: 'signUpForm',
+      confirm: 'confirmForm',
+      forgot: 'forgotForm',
+      reset: 'resetForm'
+    };
+
     function setAuthMode(mode) {
-      for (const key of Object.keys(authPanels)) document.getElementById(authPanels[key]).hidden = key !== mode;
+      for (const key of Object.keys(authPanels)) {
+        document.getElementById(authPanels[key]).hidden = key !== mode;
+      }
+
       const onSignIn = mode === 'signIn';
       const onSignUp = mode === 'signUp';
-      document.getElementById('tabSignIn').classList.toggle('active', onSignIn);
-      document.getElementById('tabSignUp').classList.toggle('active', onSignUp);
-      document.getElementById('tabSignIn').setAttribute('aria-selected', String(onSignIn));
-      document.getElementById('tabSignUp').setAttribute('aria-selected', String(onSignUp));
+
+      document.getElementById('tabSignIn')
+        .classList.toggle('active', onSignIn);
+      document.getElementById('tabSignUp')
+        .classList.toggle('active', onSignUp);
+
+      document.getElementById('tabSignIn')
+        .setAttribute('aria-selected', String(onSignIn));
+      document.getElementById('tabSignUp')
+        .setAttribute('aria-selected', String(onSignUp));
     }
-    function showAuthScreen(mode = 'signIn') { hideLanding(); authScreen.hidden = false; setAuthMode(mode); }
-    function hideAuthScreen() { authScreen.hidden = true; }
-    function signOut() {
-      clearAuth();
+
+    function showAuthScreen(mode = 'signIn') {
+      hideLanding();
+      authScreen.hidden = false;
+      setAuthMode(mode);
+    }
+
+    function hideAuthScreen() {
+      hideLanding();
+      authScreen.hidden = true;
+    }
+
+    function clearAccountView() {
+      clearTimeout(saveTimer);
+      dirty = false;
+      changeNumber = 0;
+
+      cachedSession = null;
       state = null;
+
       setSignOutVisible(false);
       document.getElementById('avatar').textContent = 'TO';
       showLanding();
     }
+
+    async function signOut() {
+      try {
+        clearTimeout(saveTimer);
+
+        if (state && dirty) {
+          await pushRemote();
+        }
+
+        const { error } = await supabaseClient.auth.signOut({
+          scope: 'local'
+        });
+
+        if (error) throw error;
+
+        recoveryMode = false;
+        clearAccountView();
+      } catch (error) {
+        console.error('Could not finish signing out.', error);
+
+        toast(
+          'Could not finish saving or signing out. ' +
+          'Your local copy is kept. Check your connection and try again.'
+        );
+      }
+    }
+
     function bindAuth() {
       const $ = id => document.getElementById(id);
       let pendingEmail = '';
-      const setBusy = (id, busy, label) => { const btn = $(id); btn.disabled = busy; btn.textContent = busy ? 'Please wait…' : label; };
-      $('tabSignIn').addEventListener('click', () => setAuthMode('signIn'));
-      $('tabSignUp').addEventListener('click', () => setAuthMode('signUp'));
+
+      const setBusy = (id, busy, label) => {
+        const button = $(id);
+        button.disabled = busy;
+        button.textContent = busy ? 'Please wait…' : label;
+      };
+
+      function showConfirmation(email) {
+        pendingEmail = email;
+        $('confirmEmail').textContent = email;
+        $('confirmError').textContent = '';
+        $('confirmInfo').textContent =
+          'Click the link in your email, then return to TaskOps.';
+        showAuthScreen('confirm');
+      }
+
+      $('tabSignIn').addEventListener(
+        'click', () => setAuthMode('signIn')
+      );
+      $('tabSignUp').addEventListener(
+        'click', () => setAuthMode('signUp')
+      );
       $('authBackHome').addEventListener('click', showLanding);
-      ['navGetStarted','heroGetStarted','bandGetStarted'].forEach(id => $(id).addEventListener('click', () => showAuthScreen('signUp')));
-      ['navSignIn','heroSignIn'].forEach(id => $(id).addEventListener('click', () => showAuthScreen('signIn')));
-      $('showForgot').addEventListener('click', () => setAuthMode('forgot'));
-      $('forgotBackToSignIn').addEventListener('click', () => setAuthMode('signIn'));
-      $('resetBackToSignIn').addEventListener('click', () => setAuthMode('signIn'));
-      $('confirmBackToSignIn').addEventListener('click', () => setAuthMode('signIn'));
+
+      ['navGetStarted', 'heroGetStarted', 'bandGetStarted']
+        .forEach(id => {
+          $(id).addEventListener(
+            'click', () => showAuthScreen('signUp')
+          );
+        });
+
+      ['navSignIn', 'heroSignIn'].forEach(id => {
+        $(id).addEventListener(
+          'click', () => showAuthScreen('signIn')
+        );
+      });
+
+      $('showForgot').addEventListener(
+        'click', () => setAuthMode('forgot')
+      );
+      $('forgotBackToSignIn').addEventListener(
+        'click', () => setAuthMode('signIn')
+      );
+      $('confirmBackToSignIn').addEventListener(
+        'click', () => setAuthMode('signIn')
+      );
+
+      $('resetBackToSignIn').addEventListener('click', async () => {
+        await signOut();
+        showAuthScreen('signIn');
+      });
+
       $('topSignOut').addEventListener('click', signOut);
+
+      // This panel has no code to submit.
+      $('confirmForm').addEventListener('submit', event => {
+        event.preventDefault();
+      });
+
       $('signInForm').addEventListener('submit', async event => {
         event.preventDefault();
+
         const email = $('signInEmail').value.trim().toLowerCase();
         const password = $('signInPassword').value;
+
         $('signInError').textContent = '';
         setBusy('signInSubmit', true, 'Sign in');
+
         try {
-          await establishSession(email, password);
+          const { data, error } =
+            await supabaseClient.auth.signInWithPassword({
+              email,
+              password
+            });
+
+          if (error) throw error;
+
+          cachedSession = data.session;
+          recoveryMode = false;
+          $('signInPassword').value = '';
           hideAuthScreen();
           bootApp();
         } catch (error) {
-          if (error.code === 'UserNotConfirmedException') { pendingEmail = email; $('confirmEmail').textContent = email; setAuthMode('confirm'); return; }
-          $('signInError').textContent = error.message;
+          if (error.code === 'email_not_confirmed') {
+            showConfirmation(email);
+          } else {
+            $('signInError').textContent = error.message;
+          }
         } finally {
           setBusy('signInSubmit', false, 'Sign in');
         }
       });
+
       $('signUpForm').addEventListener('submit', async event => {
         event.preventDefault();
-        const cfg = cognitoConfig();
+
         const email = $('signUpEmail').value.trim().toLowerCase();
         const password = $('signUpPassword').value;
+
         $('signUpError').textContent = '';
         setBusy('signUpSubmit', true, 'Create account');
+
         try {
-          await cognitoRequest('SignUp', { ClientId: cfg.clientId, Username: email, Password: password, UserAttributes: [{ Name: 'email', Value: email }] });
-          pendingEmail = email;
-          $('confirmEmail').textContent = email;
-          $('confirmInfo').textContent = 'Code sent. Check your inbox (and spam folder).';
-          $('confirmError').textContent = '';
-          setAuthMode('confirm');
+          if (!email || password.length < 8) {
+            throw new Error(
+              'Enter an email and a password of at least 8 characters.'
+            );
+          }
+
+          const { error } = await supabaseClient.auth.signUp({
+            email,
+            password,
+            options: {
+              emailRedirectTo: authRedirectUrl
+            }
+          });
+
+          if (error) throw error;
+
+          $('signUpPassword').value = '';
+          showConfirmation(email);
         } catch (error) {
           $('signUpError').textContent = error.message;
         } finally {
           setBusy('signUpSubmit', false, 'Create account');
         }
       });
-      $('confirmForm').addEventListener('submit', async event => {
-        event.preventDefault();
-        const cfg = cognitoConfig();
-        const code = $('confirmCode').value.trim();
+
+      $('resendCode').addEventListener('click', async () => {
         $('confirmError').textContent = '';
-        setBusy('confirmSubmit', true, 'Confirm email');
+        setBusy('resendCode', true, 'Resend confirmation email');
+
         try {
-          await cognitoRequest('ConfirmSignUp', { ClientId: cfg.clientId, Username: pendingEmail, ConfirmationCode: code });
-          $('signInEmail').value = pendingEmail;
-          setAuthMode('signIn');
-          toast('Email confirmed. Sign in to continue.');
+          const { error } = await supabaseClient.auth.resend({
+            type: 'signup',
+            email: pendingEmail,
+            options: {
+              emailRedirectTo: authRedirectUrl
+            }
+          });
+
+          if (error) throw error;
+
+          $('confirmInfo').textContent =
+            'A confirmation email has been requested. Check your inbox.';
         } catch (error) {
           $('confirmError').textContent = error.message;
         } finally {
-          setBusy('confirmSubmit', false, 'Confirm email');
+          setBusy('resendCode', false, 'Resend confirmation email');
         }
       });
-      $('resendCode').addEventListener('click', async () => {
-        const cfg = cognitoConfig();
-        $('confirmError').textContent = '';
-        try {
-          await cognitoRequest('ResendConfirmationCode', { ClientId: cfg.clientId, Username: pendingEmail });
-          $('confirmInfo').textContent = 'A new code is on its way.';
-        } catch (error) {
-          $('confirmError').textContent = error.message;
-        }
-      });
+
       $('forgotForm').addEventListener('submit', async event => {
         event.preventDefault();
-        const cfg = cognitoConfig();
+
         const email = $('forgotEmail').value.trim().toLowerCase();
+
         $('forgotError').textContent = '';
-        setBusy('forgotSubmit', true, 'Send reset code');
+        setBusy('forgotSubmit', true, 'Send reset link');
+
         try {
-          await cognitoRequest('ForgotPassword', { ClientId: cfg.clientId, Username: email });
-          pendingEmail = email;
-          $('resetEmail').textContent = email;
-          setAuthMode('reset');
+          const { error } =
+            await supabaseClient.auth.resetPasswordForEmail(email, {
+              redirectTo: authRedirectUrl
+            });
+
+          if (error) throw error;
+
+          toast(
+            'If this account exists, check its email for a reset link.'
+          );
+          setAuthMode('signIn');
         } catch (error) {
           $('forgotError').textContent = error.message;
         } finally {
-          setBusy('forgotSubmit', false, 'Send reset code');
+          setBusy('forgotSubmit', false, 'Send reset link');
         }
       });
+
       $('resetForm').addEventListener('submit', async event => {
         event.preventDefault();
-        const cfg = cognitoConfig();
-        const code = $('resetCode').value.trim();
+
         const password = $('resetPassword').value;
+
         $('resetError').textContent = '';
         setBusy('resetSubmit', true, 'Reset password');
+
         try {
-          await cognitoRequest('ConfirmForgotPassword', { ClientId: cfg.clientId, Username: pendingEmail, ConfirmationCode: code, Password: password });
-          $('signInEmail').value = pendingEmail;
-          setAuthMode('signIn');
-          toast('Password reset. Sign in with your new password.');
+          if (!recoveryMode || !cachedSession) {
+            throw new Error(
+              'Open a valid password reset link from your email first.'
+            );
+          }
+
+          if (password.length < 8) {
+            throw new Error('Use a password of at least 8 characters.');
+          }
+
+          const { error } = await supabaseClient.auth.updateUser({
+            password
+          });
+
+          if (error) throw error;
+
+          $('resetPassword').value = '';
+          recoveryMode = false;
+
+          const { error: signOutError } =
+            await supabaseClient.auth.signOut({ scope: 'local' });
+
+          if (signOutError) throw signOutError;
+
+          clearAccountView();
+          showAuthScreen('signIn');
+          toast('Password updated. Sign in with your new password.');
         } catch (error) {
           $('resetError').textContent = error.message;
         } finally {
@@ -802,7 +979,7 @@
         }
       });
     }
-    async function generateWorkflow(goal, category, signal) {
+    async function generateWorkflow(goal, category, start, due, signal) {
       const config=window.TASKOPS_CONFIG||{};
       if(!config.apiUrl||!config.apiKey) throw new Error('TaskOps AI is not configured. Deploy the backend and reload this page.');
       let response;
@@ -810,7 +987,7 @@
         response=await fetch(config.apiUrl,{
           method:'POST',
           headers:{'Content-Type':'application/json','X-Api-Key':config.apiKey,...(await authHeaders())},
-          body:JSON.stringify({goal,category}),
+          body:JSON.stringify({goal,category,start,due}),
           signal
         });
       } catch (error) {
@@ -903,62 +1080,219 @@
       {id:'seed-2',title:'Senior Capstone Research',description:'Research AI-assisted workflow systems and prepare a structured literature review.',category:'research',priority:'medium',due:'',created:Date.now()-86400000,tools:['Google Scholar','arXiv','Zotero'],steps:['Define research questions','Collect primary sources','Annotate and group evidence','Build literature review outline','Draft related work section','Review citations and claims'].map((text,i)=>({id:'r'+i,text,done:i<2}))},
       {id:'seed-3',title:'TaskOps Browser Extension',description:'Build and validate an overlay for managing workflows without leaving the page.',category:'development',priority:'medium',due:'',created:Date.now(),tools:['GitHub','Stack Overflow','Figma'],steps:['Define extension permissions','Build page overlay','Persist tasks locally','Test on multiple websites','Package the extension'].map((text,i)=>({id:'d'+i,text,done:i<4}))}
     ];
-    const defaultState = {tasks:seed,view:'dashboard',query:'',filter:'all',profile:{name:'TaskOps User'}};
+    const defaultState = {
+      tasks: [],
+      view: 'dashboard',
+      query: '',
+      filter: 'all',
+      profile: {
+        name: 'TaskOps User'
+      }
+    };
     let state = null;
     let dirty = false;
     let saveTimer;
+
+    let changeNumber = 0;
+    let syncReady = Promise.resolve();
+    let saveQueue = Promise.resolve();
     const app = document.getElementById('app');
     const sidebar = document.getElementById('sidebar');
     const search = document.getElementById('globalSearch');
 
-    function loadState() {
+        function loadState() {
       try {
-        const saved = JSON.parse(localStorage.getItem(storageKey()));
-        if (saved && Array.isArray(saved.tasks)) return {...defaultState,...saved,tasks:saved.tasks.map(hydrateTask),query:'',view:'dashboard'};
-      } catch (_) {}
-      const initial=typeof structuredClone === 'function' ? structuredClone(defaultState) : JSON.parse(JSON.stringify(defaultState));
-      initial.tasks=initial.tasks.map(hydrateTask);
-      return initial;
-    }
-    function persistLocal() {
-      if (!state) return;
-      localStorage.setItem(storageKey(),JSON.stringify({tasks:state.tasks,profile:state.profile}));
-    }
-    function saveState() {
-      dirty=true;
-      persistLocal();
-      clearTimeout(saveTimer);
-      saveTimer=setTimeout(()=>{ pushRemote().catch(()=>{}); },500);
-    }
-    async function pushRemote() {
-      if(!configured()) return;
-      const saved=await apiJson('/state',{method:'PUT',body:{tasks:state.tasks,profile:state.profile}});
-      if(typeof saved.revision==='number') state.revision=saved.revision;
-    }
-    async function pullRemote() {
-      if(!configured()) return;
-      try {
-        const remote=await apiJson('/state');
-        if(dirty) return;
-        if(remote.initialized&&Array.isArray(remote.tasks)) {
-          const localProfile=state.profile;
-          state.tasks=remote.tasks.map(hydrateTask);
-          state.profile=remote.profile||localProfile;
-          if(typeof remote.revision==='number') state.revision=remote.revision;
-          const remoteName=state.profile?.name;
-          if(hadLocal&&localProfile?.name&&localProfile.name!=='TaskOps User'&&(!remoteName||remoteName==='TaskOps User')) {
-            state.profile=localProfile;
-            persistLocal(); setAvatar(); render();
-            await pushRemote();
-            return;
-          }
-          persistLocal(); setAvatar(); render();
-          return;
+        const saved = JSON.parse(
+          localStorage.getItem(storageKey())
+        );
+
+        if (saved && Array.isArray(saved.tasks)) {
+          dirty = saved.pendingSync === true;
+
+          return {
+            ...defaultState,
+            ...saved,
+            tasks: saved.tasks.map(hydrateTask),
+            query: '',
+            view: 'dashboard'
+          };
         }
-        if(hadLocal||state.tasks.length) await pushRemote();
-      } catch (_) {
-        toast('Using the saved copy on this device. Cloud sync is unavailable.');
+      } catch (error) {
+        console.warn('Could not read the local workspace cache.', error);
       }
+
+      dirty = false;
+
+      return {
+        ...defaultState,
+        tasks: [],
+        profile: { ...defaultState.profile }
+      };
+    }
+
+    function persistLocal() {
+      if (!state || !readAuth()?.sub) return;
+
+      try {
+        localStorage.setItem(
+          storageKey(),
+          JSON.stringify({
+            tasks: state.tasks,
+            profile: state.profile,
+            pendingSync: dirty
+          })
+        );
+      } catch (error) {
+        console.error('Could not save the local workspace cache.', error);
+        toast('This browser could not save a local backup.');
+      }
+    }
+
+    function saveState() {
+      if (!state || !readAuth()?.sub) return;
+
+      dirty = true;
+      changeNumber += 1;
+      persistLocal();
+
+      clearTimeout(saveTimer);
+
+      saveTimer = setTimeout(() => {
+        pushRemote().catch(error => {
+          console.error('Supabase workspace save failed.', error);
+          toast(
+            'Cloud save failed. Your changes remain on this device. ' +
+            'Reconnect and reload to retry.'
+          );
+        });
+      }, 500);
+    }
+
+    function pushRemote() {
+      const workspace = state;
+      const userId = readAuth()?.sub;
+      const ready = syncReady;
+
+      if (!workspace || !userId) {
+        return Promise.resolve();
+      }
+
+      const operation = saveQueue
+        .catch(() => {})
+        .then(async () => {
+          await ready;
+
+          while (
+            dirty &&
+            state === workspace &&
+            readAuth()?.sub === userId
+          ) {
+            const savingChange = changeNumber;
+
+            // Copy the data now so edits made during the request
+            // do not change this request's payload.
+            const snapshot = JSON.parse(JSON.stringify({
+              tasks: workspace.tasks,
+              profile: workspace.profile
+            }));
+
+            const session = await currentSession();
+
+            if (
+              session?.user?.id !== userId ||
+              state !== workspace
+            ) {
+              return;
+            }
+
+            const { error } = await supabaseClient
+              .from('workspaces')
+              .upsert(
+                {
+                  user_id: userId,
+                  tasks: snapshot.tasks,
+                  profile: snapshot.profile
+                },
+                {
+                  onConflict: 'user_id'
+                }
+              );
+
+            if (error) throw error;
+
+            if (
+              state !== workspace ||
+              readAuth()?.sub !== userId
+            ) {
+              return;
+            }
+
+            // If another edit happened during this request,
+            // keep saving until the newest version is sent.
+            if (changeNumber === savingChange) {
+              dirty = false;
+            }
+
+            persistLocal();
+          }
+        });
+
+      saveQueue = operation;
+      return operation;
+    }
+
+    async function pullRemote() {
+      const workspace = state;
+      const userId = readAuth()?.sub;
+
+      if (!workspace || !userId) return;
+
+      const { data, error } = await supabaseClient
+        .from('workspaces')
+        .select('tasks, profile, updated_at')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      // Ignore a response belonging to an account/view
+      // that has since been closed.
+      if (
+        state !== workspace ||
+        readAuth()?.sub !== userId
+      ) {
+        return;
+      }
+
+      // Keep unsaved local edits instead of replacing them
+      // with the previously saved cloud copy.
+      if (dirty) return;
+
+      if (data) {
+        if (!Array.isArray(data.tasks)) {
+          throw new Error('The cloud workspace has invalid task data.');
+        }
+
+        workspace.tasks = data.tasks.map(hydrateTask);
+
+        workspace.profile =
+          data.profile &&
+          typeof data.profile === 'object' &&
+          !Array.isArray(data.profile)
+            ? data.profile
+            : { ...defaultState.profile };
+
+        persistLocal();
+        setAvatar();
+        render();
+        return;
+      }
+
+      // This account has no cloud workspace yet.
+      // Upload its current local workspace after loading finishes.
+      dirty = true;
+      changeNumber += 1;
+      persistLocal();
     }
     function escapeHtml(value) {
       return String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
@@ -967,6 +1301,7 @@
     function progress(task) { return task.steps.length ? Math.round(task.steps.filter(s=>s.done).length/task.steps.length*100) : 0; }
     function status(task) { const p=progress(task); return p===100?'completed':p>0?'active':'planned'; }
     function fmtDate(date) { if(!date) return 'No due date'; const parsed=new Date(date+'T12:00:00'); return parsed.toLocaleDateString(undefined,{month:'short',day:'numeric'}); }
+    function fmtStartDate(date) { if(!date) return 'No start date'; const parsed=new Date(date+'T12:00:00'); return parsed.toLocaleDateString(undefined,{month:'short',day:'numeric'}); }
     function detectCategory(goal) {
       const text=goal.toLowerCase();
       if(/code|app|website|software|debug|program|api|extension|develop|build/.test(text)) return 'development';
@@ -1002,7 +1337,7 @@
         <h4>${escapeHtml(task.title)}</h4><p class="description">${escapeHtml(task.description)}</p>
         <div class="progress-meta"><span>${task.steps.filter(step=>step.done).length} of ${task.steps.length} steps</span><span>${p}%</span></div><div class="progress"><span style="width:${p}%"></span></div>
         <div class="chips">${task.resources.slice(0,3).map(resource=>`<span class="chip">${escapeHtml(resource.name)}</span>`).join('')}<span class="chip">${task.resources.length} resources</span></div>
-        <div class="card-actions"><span class="card-due">${escapeHtml(fmtDate(task.due))}</span><button class="btn small" data-open="${escapeHtml(task.id)}">${s==='completed'?'Review':'Open'}</button><button class="btn small ghost" data-delete="${escapeHtml(task.id)}" aria-label="Delete ${escapeHtml(task.title)}">×</button></div>
+        <div class="card-actions"><span class="card-due">${escapeHtml(fmtDate(task.due))}</span><span class="card-start">${escapeHtml(fmtStartDate(task.start))}</span><button class="btn small" data-open="${escapeHtml(task.id)}">${s==='completed'?'Review':'Open'}</button><button class="btn small ghost" data-delete="${escapeHtml(task.id)}" aria-label="Delete ${escapeHtml(task.title)}">×</button></div>
       </article>`;
     }
     function dashboardView() {
@@ -1088,24 +1423,24 @@
       const totalSteps=state.tasks.reduce((n,t)=>n+t.steps.length,0), doneSteps=state.tasks.reduce((n,t)=>n+t.steps.filter(s=>s.done).length,0);
       const completion=totalSteps?Math.round(doneSteps/totalSteps*100):0;
       const categories=Object.keys(plans).map(cat=>({cat,count:state.tasks.filter(t=>t.category===cat).length})).sort((a,b)=>b.count-a.count);
-      app.innerHTML=`<section class="view"><h1 class="page-title">Analytics</h1><p class="page-subtitle">Progress across your synced workspace.</p><div class="analytics-grid"><div class="metric"><span>Tasks</span><strong>${state.tasks.length}</strong></div><div class="metric"><span>Steps completed</span><strong>${doneSteps}</strong></div><div class="metric"><span>Step completion</span><strong>${completion}%</strong></div><div class="metric"><span>Finished tasks</span><strong>${state.tasks.filter(t=>status(t)==='completed').length}</strong></div></div>
+      app.innerHTML=`<section class="view"><h1 class="page-title">Analytics</h1><p class="page-subtitle">Progress across your workspace on this device.</p><div class="analytics-grid"><div class="metric"><span>Tasks</span><strong>${state.tasks.length}</strong></div><div class="metric"><span>Steps completed</span><strong>${doneSteps}</strong></div><div class="metric"><span>Step completion</span><strong>${completion}%</strong></div><div class="metric"><span>Finished tasks</span><strong>${state.tasks.filter(t=>status(t)==='completed').length}</strong></div></div>
         <div class="panel-grid"><section class="panel"><h4>Progress by task</h4>${state.tasks.length?state.tasks.map(t=>`<div style="margin:13px 0"><div class="progress-meta"><span>${escapeHtml(t.title)}</span><span>${progress(t)}%</span></div><div class="progress"><span style="width:${progress(t)}%"></span></div></div>`).join(''):'<div class="empty">No task data yet.</div>'}</section><section class="panel"><h4>Workflow mix</h4>${categories.map(c=>`<div class="suggestion"><span>${plans[c.cat].icon}</span><div><b>${c.cat[0].toUpperCase()+c.cat.slice(1)}</b><small>${c.count} workflow${c.count===1?'':'s'}</small></div></div>`).join('')}</section></div></section>`;
     }
     function settingsView() {
-      app.innerHTML=`<section class="view"><h1 class="page-title">Settings</h1><p class="page-subtitle">Account, profile, backup, and sync. This browser keeps a copy if the API is unavailable.</p><div class="settings-grid">
+      app.innerHTML=`<section class="view"><h1 class="page-title">Settings</h1><p class="page-subtitle">Account, profile, and backup. This browser currently stores your workspace.</p><div class="settings-grid">
         <section class="setting"><h4>Appearance</h4><p>Choose paper for daytime work or ink for low-light rooms. The choice is stored in this browser.</p><div class="signout-row"><span id="themeModeLabel">Light</span><button class="btn theme-toggle" id="settingsThemeToggle" type="button" aria-pressed="false">Dark</button></div></section>
-        <section class="setting"><h4>Account</h4><p id="accountDetails">Workspace sync is tied to your Amazon Cognito account.</p><div class="signout-row"><span id="accountEmail"></span><button class="btn" id="settingsSignOut">Sign out</button></div></section>
+        <section class="setting"><h4>Account</h4><p id="accountDetails">Sign-in currently uses Supabase. Cloud workspace sync is unavailable.</p><div class="signout-row"><span id="accountEmail"></span><button class="btn" id="settingsSignOut">Sign out</button></div></section>
         <section class="setting"><h4>Profile</h4><p>Your initials appear in the application header.</p><div class="form-group"><label for="profileName">Display name</label><input class="field" id="profileName" value="${escapeHtml(state.profile.name)}" maxlength="50"></div><button class="btn primary" id="saveProfile" style="margin-top:12px">Save profile</button></section>
         <section class="setting"><h4>Export workspace</h4><p>Download all tasks, steps, progress, and preferences as JSON.</p><button class="btn" id="exportData">Download backup</button></section>
         <section class="setting"><h4>Import workspace</h4><p>Restore a TaskOps JSON backup. Imported data replaces the current workspace.</p><input class="field" id="importData" type="file" accept="application/json"></section>
-        <section class="setting"><h4>Delete workspace</h4><p>Remove all saved tasks from this browser and your synced AWS workspace. This action cannot be undone.</p><button class="btn danger" id="clearData">Delete all data</button></section>
+        <section class="setting"><h4>Delete workspace</h4><p>Remove saved tasks from this browser. Existing cloud data is not changed.</p><button class="btn danger" id="clearData">Delete all data</button></section>
       </div></section>`;
       document.getElementById('saveProfile').onclick=()=>{ const value=document.getElementById('profileName').value.trim(); if(value){state.profile.name=value;saveState();setAvatar();toast('Profile saved.');} };
       const auth=readAuth();
       const accountEmail=document.getElementById('accountEmail');
       const settingsSignOut=document.getElementById('settingsSignOut');
       if(auth?.email){ accountEmail.textContent=auth.email; settingsSignOut.hidden=false; }
-      else { accountEmail.textContent='Local mode — redeploy the backend to enable sign-in.'; settingsSignOut.hidden=true; }
+      else { accountEmail.textContent='Signed out.'; settingsSignOut.hidden=true; }
       settingsSignOut.onclick=signOut;
       document.getElementById('exportData').onclick=exportData;
       document.getElementById('importData').onchange=importData;
@@ -1113,6 +1448,19 @@
     }
     function render() {
       ({dashboard:dashboardView,tasks:tasksView,board:boardView,resources:resourcesView,analytics:analyticsView,settings:settingsView}[state.view]||dashboardView)();
+    }
+    function unpackStep(value) {
+      if (typeof value !== 'string') {
+        throw new Error('TaskOps received an invalid step.');
+      }
+      const timeMatch = value.match(/\s*\[TIME:\s*([^\]]+)\]\s*$/i);
+      const withoutTime = value.replace(/\s*\[TIME:\s*[^\]]+\]\s*$/i,'').trim();
+      const doneMatch = withoutTime.match(/^\[(DONE|TODO)\]\s*/i);
+      return {
+        text: withoutTime.replace(/^\[(DONE|TODO)\]\s*/i,'').trim(),
+        done: doneMatch?.[1].toUpperCase() === 'DONE',
+        timeEstimate: timeMatch?.[1].trim() || ''
+      };
     }
     function openCreate() {
       const fragment=document.getElementById('createTemplate').content.cloneNode(true); document.body.append(fragment);
@@ -1128,10 +1476,12 @@
         controller=new AbortController();
         try {
           const requestedCategory=String(data.get('category'));
-          const workflow=await generateWorkflow(goal,requestedCategory,controller.signal);
+          const start = String(data.get('start') || '');
+          const due = String(data.get('due') || '');
+          const workflow=await generateWorkflow(goal,requestedCategory,start,due,controller.signal);
           if(!backdrop.isConnected)return;
           const category=workflow.category;
-          const task={id:uid(),title:String(data.get('title')).trim()||workflow.title,description:goal,category,priority:data.get('priority'),due:data.get('due'),created:Date.now(),tools:workflow.tools,resources:buildResourceKit(goal,category),steps:workflow.steps.map(text=>({id:uid(),text,done:false}))};
+          const task={id:uid(),title:String(data.get('title')).trim()||workflow.title,description:goal,category,priority:data.get('priority'),due:data.get('due'),start:data.get('start') || '',created:Date.now(),tools:workflow.tools,resources:buildResourceKit(goal,category),steps:workflow.steps.map(text=>({id:uid(),...unpackStep(text),done:false}))};
           state.tasks.unshift(task); saveState(); close(); render(); toast('AI workflow created.'); openWorkspace(task.id);
         } catch(error) {
           if(error.name!=='AbortError'&&backdrop.isConnected) errorMessage.textContent=error.message||'TaskOps could not generate this workflow.';
@@ -1159,7 +1509,7 @@
       const list=backdrop.querySelector('#stepList');
       const resourceList=backdrop.querySelector('#workspaceResources');
       const updateProgress=()=>{const p=progress(task),s=status(task);backdrop.querySelector('#workspacePercent').textContent=p+'%';backdrop.querySelector('#workspaceBar').style.width=p+'%';const badge=backdrop.querySelector('#workspaceStatus');badge.textContent=s==='active'?'In progress':s==='planned'?'Not started':'Completed';badge.className='status '+s;};
-      const renderSteps=()=>{list.innerHTML='';task.steps.forEach(step=>{const row=document.createElement('div');row.className='step'+(step.done?' done':'');row.innerHTML=`<input type="checkbox" ${step.done?'checked':''} aria-label="Mark step complete"><input type="text" maxlength="140" aria-label="Step description"><button class="icon-btn" aria-label="Remove step">×</button>`; const text=row.querySelector('input[type=text]');text.value=step.text;row.querySelector('input[type=checkbox]').onchange=e=>{step.done=e.target.checked;saveState();renderSteps();updateProgress();};text.onchange=()=>{if(text.value.trim()){step.text=text.value.trim();saveState();}else{text.value=step.text;}};row.querySelector('button').onclick=()=>{task.steps=task.steps.filter(s=>s.id!==step.id);saveState();renderSteps();updateProgress();};list.append(row);});};
+      const renderSteps=()=>{list.innerHTML='';task.steps.forEach(step=>{const row=document.createElement('div');row.className='step'+(step.done?' done':'');row.innerHTML=`<input type="checkbox" ${step.done?'checked':''} aria-label="Mark step complete"><input type="text" maxlength="140" aria-label="Step description"><span class="step-time"></span><button class="icon-btn" aria-label="Remove step">×</button>`;row.querySelector('.step-time').textContent = step.timeEstimate || '—'; const text=row.querySelector('input[type=text]');text.value=step.text;row.querySelector('input[type=checkbox]').onchange=e=>{step.done=e.target.checked;saveState();renderSteps();updateProgress();};text.onchange=()=>{if(text.value.trim()){step.text=text.value.trim();saveState();}else{text.value=step.text;}};row.querySelector('button').onclick=()=>{task.steps=task.steps.filter(s=>s.id!==step.id);saveState();renderSteps();updateProgress();};list.append(row);});};
       const renderResources=()=>{resourceList.innerHTML='';task.resources.forEach(resource=>{const card=document.createElement('article');card.className='workspace-resource';card.innerHTML=`<div><h5>${escapeHtml(resource.name)}</h5><p>${escapeHtml(resource.description||'Saved resource')}</p><div class="workspace-resource-meta">${escapeHtml(resource.type||'Resource')} · ${resource.source==='User'?'Added by you':'Suggested for this task'}</div></div><div class="workspace-resource-actions"><a href="${escapeHtml(resource.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a><button class="icon-btn" aria-label="Remove ${escapeHtml(resource.name)}">×</button></div>`;card.querySelector('button').onclick=()=>{task.resources=task.resources.filter(item=>item.id!==resource.id);saveState();renderResources();};resourceList.append(card);});if(!task.resources.length){resourceList.innerHTML='<div class="empty">No resources saved for this task.</div>';}};
       renderSteps(); renderResources(); updateProgress();
       backdrop.querySelector('#workspaceTitle').onchange=e=>{if(e.target.value.trim()){task.title=e.target.value.trim();saveState();}else e.target.value=task.title;};
@@ -1172,10 +1522,24 @@
         if(task.steps.length<1) { errorMessage.textContent='Add at least one step before adjusting the plan.'; return; }
         button.disabled=true; button.textContent='Adjusting…';
         try {
-          const result=await apiJson('/workflow/adjust',{method:'POST',body:{title:task.title,category:task.category,steps:task.steps.map(step=>(step.done?'[DONE] ':'')+step.text),instruction}});
+          const result=await apiJson('/workflow/adjust',{method:'POST',body:{title:task.title,category:task.category,start: task.start || '',due: task.due || '',steps:task.steps.map(step=>`${step.done ? '[DONE]' : '[TODO]'} ${step.text}${step.timeEstimate ? ` [TIME: ${step.timeEstimate}]` : ''}`),instruction}});
           const steps=result?.plan?.steps;
           if(!Array.isArray(steps)||steps.length<1) throw new Error('TaskOps received an invalid plan. Try again.');
-          task.steps=steps.map(step=>typeof step==='string'?{id:uid(),text:step,done:false}:{id:uid(),text:String(step?.text||'').trim(),done:step?.done===true}).filter(step=>step.text);
+          task.steps = steps.map(value => {
+            if (typeof value === 'string') {
+              return { id: uid(), ...unpackStep(value) };
+            }
+            if (value && typeof value.text === 'string') {
+              const unpacked = unpackStep(value.text);
+              return {
+                id: uid(),
+                text: unpacked.text,
+                done: value.done === true || unpacked.done,
+                timeEstimate: typeof value.timeEstimate === 'string' && value.timeEstimate.trim() ? value.timeEstimate.trim() : unpacked.timeEstimate
+              };
+            }
+            throw new Error('TaskOps received an invalid step.');
+          });
           if(!task.steps.length) throw new Error('TaskOps received an invalid plan. Try again.');
           if(Array.isArray(result?.plan?.tools)&&result.plan.tools.length) task.tools=[...new Set(result.plan.tools)];
           saveState(); renderSteps(); updateProgress();
@@ -1218,19 +1582,145 @@
     document.getElementById('menuButton').onclick=()=>sidebar.classList.toggle('open');
     search.addEventListener('input',()=>{if(!state)return;state.query=search.value;if(state.view==='settings'||state.view==='analytics')setView('tasks');else render();});
     document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.querySelector('.modal-backdrop')?.remove();sidebar.classList.remove('open');}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();search.focus();}});
-    function bootApp() {
-      hadLocal = (() => { try { return localStorage.getItem(storageKey())!=null; } catch (_) { return false; } })();
-      state = loadState();
-      setSignOutVisible(!!cognitoConfig() && !!readAuth());
-      persistLocal(); setAvatar(); render(); pullRemote();
-    }
-    bindAuth();
-    (async () => {
-      if (cognitoConfig()) {
-        const session = await currentSession();
-        if (!session) { showLanding(); return; }
+    async function bootApp() {
+      if (!readAuth()?.sub) {
+        showLanding();
+        return;
       }
-      bootApp();
+
+      clearTimeout(saveTimer);
+      dirty = false;
+      changeNumber = 0;
+
+      state = loadState();
+      const workspace = state;
+
+      // Prevent edits until the initial cloud load finishes.
+      const loading = document.createElement('div');
+      loading.setAttribute('role', 'status');
+      loading.style.cssText = [
+        'position:fixed',
+        'inset:0',
+        'z-index:99999',
+        'display:grid',
+        'place-items:center',
+        'background:rgba(0,0,0,0.85)',
+        'color:white',
+        'font:18px sans-serif'
+      ].join(';');
+      loading.textContent = 'Loading your workspace…';
+      document.body.append(loading);
+
+      try {
+        setSignOutVisible(true);
+        persistLocal();
+        setAvatar();
+        render();
+
+        syncReady = pullRemote();
+        await syncReady;
+
+        if (state === workspace && dirty) {
+          await pushRemote();
+        }
+      } catch (error) {
+        console.error('Supabase workspace sync failed.', error);
+
+        if (state === workspace) {
+          toast(
+            'Cloud sync failed. Using the copy on this device. ' +
+            'Check your connection and reload to retry.'
+          );
+        }
+      } finally {
+        loading.remove();
+      }
+    }
+
+    bindAuth();
+
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+      cachedSession = session;
+
+      if (event === 'PASSWORD_RECOVERY') {
+        recoveryMode = true;
+
+        setTimeout(() => {
+          state = null;
+          setSignOutVisible(false);
+          showAuthScreen('reset');
+        }, 0);
+      }
+
+      if (event === 'SIGNED_OUT') {
+        setTimeout(clearAccountView, 0);
+      }
+
+      if (event === 'SIGNED_IN' && !recoveryMode) {
+        setTimeout(() => {
+          const userId = readAuth()?.sub;
+          if (!userId) return;
+
+          // Refreshing a token should not reload the current workspace.
+          if (!state) {
+            hideAuthScreen();
+            bootApp();
+          }
+        }, 0);
+      }
+    });
+
+    (async () => {
+      try {
+        const session = await currentSession();
+
+        const urlError = new URLSearchParams(
+          window.location.hash.slice(1)
+        ).get('error_description');
+
+        if (urlError) {
+          // Remove the failed link's error from the address
+          // so refreshing does not display it repeatedly.
+          history.replaceState(
+            null,
+            '',
+            window.location.pathname + window.location.search
+          );
+
+          if (!session) {
+            showAuthScreen('signIn');
+            document.getElementById('signInError').textContent =
+              'This email link is invalid, expired, or already used. ' +
+              'Try signing in. If your email is not confirmed, ' +
+              'request another confirmation email.';
+            return;
+          }
+
+          toast(
+            'That email link could not be used, but you already ' +
+            'have a signed-in session.'
+          );
+        }
+
+        if (recoveryMode) {
+          showAuthScreen('reset');
+          return;
+        }
+
+        if (!session) {
+          showLanding();
+          return;
+        }
+
+        if (!state) {
+          hideAuthScreen();
+          bootApp();
+        }
+      } catch (error) {
+        showAuthScreen('signIn');
+        document.getElementById('signInError').textContent =
+          error.message;
+      }
     })();
   })();
   </script>

@@ -1,10 +1,10 @@
 # TaskOps Bedrock backend
 
-A serverless backend: API Gateway REST API → Lambda → Amazon Bedrock Converse using `us.amazon.nova-2-lite-v1:0` in `us-east-1`. The same Lambda stores a per-user dashboard/extension workspace in DynamoDB and can push a workflow to Jira. End users sign in with Amazon Cognito; there is no anonymous mode.
+A serverless backend: API Gateway REST API → Lambda → Amazon Bedrock Converse using `us.amazon.nova-2-lite-v1:0` in `us-east-1`. The same Lambda can push a workflow to Jira. End users still sign in with Amazon Cognito; there is no anonymous mode. Cloud workspace sync is temporarily unavailable while storage is being replaced.
 
 ```text
 Dashboard or extension → API Gateway → Lambda → Bedrock
-                            │            ├─ DynamoDB per-user workspace
+                            │            ├─ DynamoDB per-user AI quota
                             ▼            └─ Secrets Manager → Jira Cloud (push only)
                   Cognito user pool (JWT)
 ```
@@ -12,10 +12,10 @@ Dashboard or extension → API Gateway → Lambda → Bedrock
 ## Security and limits
 
 - Lambda receives Bedrock, DynamoDB, and Secrets Manager access through its IAM execution role; no AWS credentials are sent to either frontend.
-- `POST /workflow`, `POST /workflow/adjust`, `GET/PUT /state`, and `POST /workflow/jira` require both the API Gateway key and a Cognito ID token (`Authorization: Bearer …`). The authorizer validates the JWT at the edge; Lambda uses the token's `sub` claim as the DynamoDB partition key, so every user's workspace is isolated.
+- `POST /workflow`, `POST /workflow/adjust`, `GET/PUT /state`, and `POST /workflow/jira` require both the API Gateway key and a Cognito ID token (`Authorization: Bearer …`). The authorizer validates the JWT at the edge; Lambda uses the token's `sub` claim for the per-user AI quota.
 - The deploy creates a Cognito user pool (`taskops-bedrock-users`) and a public app client (`taskops-bedrock-web`) with `ALLOW_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`. Passwords are managed by Cognito; TaskOps never sees or stores them. Confirmation uses the emailed code flow.
-- The usage plan allows 5 requests/second, burst 10, and 10,000 API calls/day by default so workspace sync is not blocked by the generation cap.
-- Bedrock generation is capped separately at 100 workflows per Cognito user per UTC day. That counter lives in DynamoDB and does not include state sync. The same per-user cap applies to AI plan adjustments via `POST /workflow/adjust`.
+- The usage plan allows 5 requests/second, burst 10, and 10,000 API calls/day by default.
+- Bedrock generation is capped separately at 100 workflows per Cognito user per UTC day. That counter remains in DynamoDB. The same per-user cap applies to AI plan adjustments via `POST /workflow/adjust`.
 - Lambda reserved concurrency is 2. API Gateway and Lambda both validate workflow requests. Goals are 3-600 characters.
 - Bedrock output is capped at 1,200 tokens and then validated into 5-9 steps before it reaches the browser.
 - CORS defaults to `*` because the dashboard currently runs as a local file and the extension has a `chrome-extension://` origin. Set a concrete origin after hosting the dashboard.
@@ -61,19 +61,11 @@ Deploy with a hosted dashboard origin and a lower daily quota when needed:
 
 `AlarmEmail` subscribes that address to the CloudWatch alarms. AWS sends a confirmation message that must be accepted before notifications arrive. Leave it empty to create the alarms without email.
 
-## Workspace sync
+## Workspace storage migration
 
-`GET /state` and `PUT /state` store one workspace per Cognito user:
+`GET /state` and `PUT /state` currently return HTTP 503 with `STATE_UNAVAILABLE`. Their route contract and the dashboard/extension request helpers remain for the replacement storage implementation. The dashboard saves tasks and profile in `localStorage`; the extension saves tasks in `chrome.storage.local`. These browser caches are separate and still keyed by the Cognito `sub` claim.
 
-```json
-{ "tasks": [], "profile": { "name": "TaskOps User" }, "revision": 1 }
-```
-
-The DynamoDB partition key (`clientId`) holds the Cognito `sub` claim once a request is authenticated. Unauthenticated requests never reach Lambda. Browser caches are also scoped per user (`taskops.workspace.v1.<sub>` in `localStorage`, `taskops.overlay.tasks.v1.<sub>` in `chrome.storage.local`).
-
-The dashboard and extension treat this item as the source of truth and keep `localStorage` or `chrome.storage.local` as a cache when the API is unreachable. A missing remote workspace is filled from the local cache on the next successful load.
-
-Note: workspaces stored before Cognito was added live under the old API-key partition value and are not visible to any signed-in user. They remain in the table untouched; copy the item to the user's `sub` key if you want to migrate it.
+Existing workspace items remain in the DynamoDB table, which is also used for the per-user generation quota. Removing the table resource from the CloudFormation template during a later deploy could delete those old workspace items. Plan a backup or migration before removing the table.
 
 ## Adjusting an existing plan with AI
 
@@ -234,7 +226,7 @@ DynamoDB on-demand and CloudWatch alarms have no hourly charge at this volume. S
 | API Gateway REST API | about $3.50 / 1M calls in the first tier | $0.02 |
 | Lambda requests and 256 MB compute | usage-based; free tier often covers this volume | less than $0.01 outside free tier |
 | CloudWatch Logs, alarms, and deployment S3 | usage-based | pennies at this volume |
-| DynamoDB on-demand workspace and quota counter | usage-based | pennies at this volume |
+| DynamoDB on-demand quota counter | usage-based | pennies at this volume |
 | Secrets Manager | $0.40 / secret-month | $0.40 |
 | **Estimated total** | | **about $7/month maximum under these assumptions** |
 

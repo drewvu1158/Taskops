@@ -18,7 +18,11 @@ const validWorkflow = {
 };
 
 function event(body) {
-  return { httpMethod: 'POST', body: JSON.stringify(body) };
+  return {
+    httpMethod: 'POST',
+    body: JSON.stringify(body),
+    requestContext: { authorizer: { sub: 'user-123' } }
+  };
 }
 
 test('sends a validated goal through Bedrock Converse and returns TaskOps data', async () => {
@@ -79,10 +83,6 @@ function memoryDocuments(store = new Map()) {
     store,
     async send(command) {
       const input = command.input;
-      if (input.Item) {
-        store.set(input.Item.clientId, input.Item);
-        return {};
-      }
       const key = input.Key.clientId;
       if (input.UpdateExpression) {
         const current = store.get(key)?.generations || 0;
@@ -94,72 +94,18 @@ function memoryDocuments(store = new Map()) {
         store.set(key, { generations: current + input.ExpressionAttributeValues[':one'] });
         return {};
       }
-      return { Item: store.get(key) };
+      throw new Error('Unexpected DynamoDB operation');
     }
   };
 }
 
-test('stores and reloads a shared workspace', async () => {
-  const previous = process.env.STATE_TABLE_NAME;
-  process.env.STATE_TABLE_NAME = 'taskops-state';
-  try {
-    const documents = memoryDocuments();
-    const handler = createHandler({ send: async () => { throw new Error('bedrock should not be called'); } }, { documents });
-    const saved = await handler({
-      httpMethod: 'PUT',
-      resource: '/state',
-      requestContext: { identity: { apiKeyId: 'key1' } },
-      body: JSON.stringify({
-        tasks: [{ id: 'task-1', title: 'Shared workflow', description: 'Keep both clients aligned', steps: [{ id: 's1', text: 'Do the first step', done: true }] }],
-        profile: { name: 'Ava' }
-      })
-    });
-    const loaded = await handler({
-      httpMethod: 'GET',
-      resource: '/state',
-      requestContext: { identity: { apiKeyId: 'key1' } }
-    });
-    const savedBody = JSON.parse(saved.body);
-    const loadedBody = JSON.parse(loaded.body);
-
-    assert.equal(saved.statusCode, 200);
-    assert.equal(loaded.statusCode, 200);
-    assert.equal(loadedBody.initialized, true);
-    assert.equal(loadedBody.profile.name, 'Ava');
-    assert.equal(loadedBody.tasks[0].title, 'Shared workflow');
-    assert.equal(loadedBody.tasks[0].steps[0].done, true);
-    assert.equal(loadedBody.revision, savedBody.revision);
-
-    const kept = await handler({
-      httpMethod: 'PUT',
-      resource: '/state',
-      requestContext: { identity: { apiKeyId: 'key1' } },
-      body: JSON.stringify({ tasks: savedBody.tasks })
-    });
-    assert.equal(JSON.parse(kept.body).profile.name, 'Ava');
-  } finally {
-    if (previous == null) delete process.env.STATE_TABLE_NAME;
-    else process.env.STATE_TABLE_NAME = previous;
-  }
-});
-
-test('rejects an invalid workspace before writing', async () => {
-  const previous = process.env.STATE_TABLE_NAME;
-  process.env.STATE_TABLE_NAME = 'taskops-state';
-  try {
-    let called = false;
-    const documents = { send: async () => { called = true; return {}; } };
-    const response = await createHandler({ send: async () => ({}) }, { documents })({
-      httpMethod: 'PUT',
-      resource: '/state',
-      body: JSON.stringify({ tasks: [{ title: 'Missing id' }] })
-    });
-    assert.equal(response.statusCode, 400);
-    assert.equal(JSON.parse(response.body).error.code, 'INVALID_REQUEST');
-    assert.equal(called, false);
-  } finally {
-    if (previous == null) delete process.env.STATE_TABLE_NAME;
-    else process.env.STATE_TABLE_NAME = previous;
+test('keeps the state route but does not access DynamoDB while sync is unavailable', async () => {
+  const documents = { send: async () => { throw new Error('DynamoDB should not be called'); } };
+  const handler = createHandler({ send: async () => { throw new Error('Bedrock should not be called'); } }, { documents });
+  for (const method of ['GET', 'PUT']) {
+    const response = await handler({ httpMethod: method, resource: '/state' });
+    assert.equal(response.statusCode, 503);
+    assert.equal(JSON.parse(response.body).error.code, 'STATE_UNAVAILABLE');
   }
 });
 
@@ -168,7 +114,7 @@ test('stops workflow generation after the daily quota', async () => {
   process.env.STATE_TABLE_NAME = 'taskops-state';
   try {
     const day = new Date().toISOString().slice(0, 10);
-    const documents = memoryDocuments(new Map([[`local#gen#${day}`, { generations: 1000000 }]]));
+    const documents = memoryDocuments(new Map([[`user-123#gen#${day}`, { generations: 1000000 }]]));
     const response = await createHandler({ send: async () => { throw new Error('should not call bedrock'); } }, { documents })(event({
       goal: 'Plan a project launch'
     }));
@@ -229,37 +175,6 @@ test('creates a Jira epic and child tasks from a workflow', async () => {
   }
 });
 
-test('stores workspaces per Cognito user instead of sharing them', async () => {
-  const previous = process.env.STATE_TABLE_NAME;
-  process.env.STATE_TABLE_NAME = 'taskops-state';
-  try {
-    const documents = memoryDocuments();
-    const handler = createHandler({ send: async () => { throw new Error('bedrock should not be called'); } }, { documents });
-    const put = (sub, title) => handler({
-      httpMethod: 'PUT',
-      resource: '/state',
-      requestContext: { authorizer: { claims: { sub } } },
-      body: JSON.stringify({ tasks: [{ id: 'task-1', title }] })
-    });
-    const get = sub => handler({
-      httpMethod: 'GET',
-      resource: '/state',
-      requestContext: { authorizer: { claims: { sub } } }
-    });
-
-    await put('11111111-1111-4111-8111-111111111111', 'Ava workspace');
-    await put('22222222-2222-4222-8222-222222222222', 'Marco workspace');
-    const ava = JSON.parse((await get('11111111-1111-4111-8111-111111111111')).body);
-    const marco = JSON.parse((await get('22222222-2222-4222-8222-222222222222')).body);
-
-    assert.equal(ava.tasks[0].title, 'Ava workspace');
-    assert.equal(marco.tasks[0].title, 'Marco workspace');
-  } finally {
-    if (previous == null) delete process.env.STATE_TABLE_NAME;
-    else process.env.STATE_TABLE_NAME = previous;
-  }
-});
-
 test('adjusts an existing plan with Bedrock and returns updated steps', async () => {
   let commandInput;
   const bedrock = {
@@ -284,6 +199,7 @@ test('adjusts an existing plan with Bedrock and returns updated steps', async ()
   const response = await createHandler(bedrock)({
     httpMethod: 'POST',
     resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
@@ -338,6 +254,7 @@ test('keeps completed steps when the model labels them', async () => {
   const response = await createHandler(bedrock)({
     httpMethod: 'POST',
     resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
@@ -377,6 +294,7 @@ test('measures the 140 character step limit after the completion label', async (
   const response = await createHandler(bedrock)({
     httpMethod: 'POST',
     resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
@@ -413,6 +331,7 @@ test('rejects an adjusted step that is too long once the label is removed', asyn
   const response = await createHandler(bedrock)({
     httpMethod: 'POST',
     resource: '/workflow/adjust',
+    requestContext: { authorizer: { sub: 'user-123' } },
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
