@@ -1,9 +1,9 @@
 (() => {
   'use strict';
+  const ext = globalThis.browser || globalThis.chrome;
   if (window.__taskOpsOverlayLoaded) return;
   window.__taskOpsOverlayLoaded = true;
 
-  const STORAGE_KEY = 'taskops.overlay.tasks.v1';
 
   const THEME_KEY = 'taskops.overlay.theme';
 
@@ -27,46 +27,61 @@
       button.setAttribute('aria-pressed', String(next === 'dark'));
       button.setAttribute('aria-label', next === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
     });
-    if (persist) chrome.storage.local.set({ [THEME_KEY]: next }).catch(() => {});
+    if (persist) ext.storage.local.set({ [THEME_KEY]: next }).catch(() => {});
   }
 
   let host;
   let tasks = [];
 
 
+  function unpackStep(value) {
+    const raw = typeof value === 'string' ? value : value?.text;
+    if (typeof raw !== 'string') throw new Error('AI returned an invalid step.');
+    const done = typeof value === 'object' ? value.done === true : /^\[DONE\]\s*/i.test(raw);
+    const time = raw.match(/\s*\[TIME:\s*([^\]]+)\]\s*$/i);
+    return { id: makeId(), text: raw.replace(/^\[(DONE|TODO)\]\s*/i, '').replace(/\s*\[TIME:[^\]]+\]\s*$/i, '').trim(),
+      done, timeEstimate: value?.timeEstimate || time?.[1]?.trim() || '' };
+  }
+
   function makeId() {
     return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
   }
 
-  function cachedTasks(stored) {
-    const cached = stored?.[STORAGE_KEY];
-    if (Array.isArray(cached)) return cached;
-    return Array.isArray(cached?.tasks) ? cached.tasks : [];
-  }
+  let workspaceRevision = null;
+  let workspaceUserId = null;
+  let editable = false;
+  let saves = Promise.resolve();
 
   async function loadTasks() {
-    try {
-      const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_STATE_LOAD' });
-      if (result?.authRequired) {
-        tasks = [];
-        if (host) showAuthScreen(host.shadowRoot, 'signin');
-        return;
-      }
-      if (result?.ok && Array.isArray(result.tasks)) {
-        tasks = result.tasks;
-        return;
-      }
-    } catch (_) {}
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
-    tasks = cachedTasks(stored);
+    editable = false;
+    const result = await ext.runtime.sendMessage({ type: 'TASKOPS_STATE_LOAD' });
+    if (!result?.ok) {
+      tasks = [];
+      renderTasks();
+      if (result?.authRequired) showAuthScreen(host.shadowRoot, 'signin');
+      throw new Error(result?.error || 'Could not load your workspace.');
+    }
+    tasks = result.tasks;
+    workspaceRevision = result.revision;
+    workspaceUserId = result.userId;
+    editable = !result.offline;
+    if (result.warning) showNotice(result.warning);
   }
 
   function saveTasks() {
-    return chrome.runtime.sendMessage({ type: 'TASKOPS_STATE_SAVE', tasks }).catch(async () => {
-      const stored = await chrome.storage.local.get(STORAGE_KEY);
-      const profile = stored?.[STORAGE_KEY]?.profile;
-      return chrome.storage.local.set({ [STORAGE_KEY]: profile ? { tasks, profile } : tasks });
+    const snapshot = JSON.parse(JSON.stringify(tasks));
+    const userId = workspaceUserId;
+    const op = saves.then(async () => {
+      if (!editable || workspaceUserId !== userId) throw new Error('Reopen TaskOps to reload the workspace before editing.');
+      const result = await ext.runtime.sendMessage({ type: 'TASKOPS_STATE_SAVE', tasks: snapshot, userId, revision: workspaceRevision });
+      if (!result?.ok) {
+        editable = false;
+        throw new Error(result?.error || 'Cloud save failed.');
+      }
+      workspaceRevision = result.revision;
     });
+    saves = op.catch(error => { editable = false; showNotice(error.message); });
+    return saves;
   }
 
 function createOverlay() {
@@ -160,7 +175,7 @@ function createOverlay() {
         <header class="head"><div class="logo">T</div><div class="head-copy"><strong>TaskOps</strong><small>Workflow overlay</small></div><button class="theme-toggle" type="button" aria-pressed="false">Dark</button><button class="close" aria-label="Close TaskOps">×</button></header>
         <main class="body">
           <div class="auth" hidden>
-            <p class="intro">Sign in to use TaskOps AI. Workflows are saved in this browser while cloud sync is being replaced.</p>
+            <p class="intro">Sign in to use TaskOps AI. Workflows sync with the TaskOps website through Supabase.</p>
             <form class="auth-form auth-signin">
               <input type="email" name="email" required placeholder="you@example.com" autocomplete="email" aria-label="Email">
               <input type="password" name="password" required placeholder="Password" autocomplete="current-password" aria-label="Password">
@@ -169,25 +184,25 @@ function createOverlay() {
             <div class="auth-links" data-mode="signin"><button type="button" class="link" data-goto="signup">Create account</button><button type="button" class="link" data-goto="forgot">Forgot password?</button></div>
             <form class="auth-form auth-signup" hidden>
               <input type="email" name="email" required placeholder="you@example.com" autocomplete="email" aria-label="Email">
-              <input type="password" name="password" required minlength="8" placeholder="8+ characters, upper, lower &amp; number" autocomplete="new-password" aria-label="Password">
+              <input type="password" name="password" required minlength="8" placeholder="At least 8 characters" autocomplete="new-password" aria-label="Password">
               <button class="button primary" type="submit">Create account</button>
             </form>
             <div class="auth-links" data-mode="signup" hidden><button type="button" class="link" data-goto="signin">Have an account? Sign in</button></div>
             <form class="auth-form auth-confirm" hidden>
-              <p class="intro">We emailed a code to <b class="confirm-email"></b>.</p>
-              <input type="text" name="code" required inputmode="numeric" maxlength="6" placeholder="123456" aria-label="Verification code">
+              <p class="intro">Check <b class="confirm-email"></b> and enter the verification code below.</p>
+              <input type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" placeholder="Verification code" aria-label="Verification code">
               <button class="button primary" type="submit">Confirm email</button>
               <div class="auth-links"><button type="button" class="link resend">Resend code</button><button type="button" class="link" data-goto="signin">Back to sign in</button></div>
             </form>
             <form class="auth-form auth-forgot" hidden>
-              <p class="intro">Enter your email and we will send a reset code.</p>
+              <p class="intro">Enter your email and we will send a password reset code.</p>
               <input type="email" name="email" required placeholder="you@example.com" autocomplete="email" aria-label="Email">
               <button class="button primary" type="submit">Send reset code</button>
               <div class="auth-links"><button type="button" class="link" data-goto="signin">Back to sign in</button></div>
             </form>
             <form class="auth-form auth-reset" hidden>
-              <p class="intro">Enter the code we sent to <b class="reset-email"></b> and choose a new password.</p>
-              <input type="text" name="code" required inputmode="numeric" maxlength="6" placeholder="123456" aria-label="Reset code">
+              <p class="intro">Enter the code emailed to <b class="reset-email"></b> and choose a new password.</p>
+              <input type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" placeholder="Reset code" aria-label="Reset code">
               <input type="password" name="password" required minlength="8" placeholder="New password" autocomplete="new-password" aria-label="New password">
               <button class="button primary" type="submit">Reset password</button>
               <div class="auth-links"><button type="button" class="link" data-goto="signin">Back to sign in</button></div>
@@ -198,17 +213,24 @@ function createOverlay() {
             <div class="session" hidden><span class="session-email"></span><button class="link signout" type="button">Sign out</button></div>
             <p class="intro">Describe a goal. Get steps without leaving this page.</p>
             <form class="create"><label for="taskops-goal">What do you need to accomplish?</label><textarea id="taskops-goal" maxlength="500" required placeholder="Research this topic and prepare a summary…"></textarea><button class="button primary" type="submit">Generate workflow</button></form>
-            <div class="section"><strong>Saved workflows</strong><span class="count"></span></div><div class="tasks"></div>
+            <button type="button" class="link export-backup">Download extension backup</button><div class="section"><strong>Saved workflows</strong><span class="count"></span></div><div class="tasks"></div>
           </div>
         </main>
       </aside>`;
     document.documentElement.append(host);
+    root.querySelector('.export-backup').addEventListener('click', async () => {
+      const result = await ext.runtime.sendMessage({ type: 'TASKOPS_EXPORT_BACKUP' });
+      if (!result?.ok) { showNotice(result?.error || 'Backup failed.'); return; }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(result.backup, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a'); link.href = url; link.download = 'taskops-extension-recovery.json'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
     const shell = root.querySelector('.shell');
     paintTheme(root, currentTheme, false);
     root.querySelector('.theme-toggle').addEventListener('click', () => {
       paintTheme(root, currentTheme === 'dark' ? 'light' : 'dark', true);
     });
-    chrome.storage.local.get(THEME_KEY).then(stored => {
+    ext.storage.local.get(THEME_KEY).then(stored => {
       const savedTheme = stored?.[THEME_KEY];
       if (savedTheme === 'light' || savedTheme === 'dark') paintTheme(root, savedTheme, false);
     }).catch(() => {});
@@ -235,11 +257,12 @@ function createOverlay() {
     const button = root.querySelector('.create button');
     const goal = input.value.trim();
     if (!goal) return;
+    if (!editable) { showNotice('Reopen TaskOps while connected before editing.'); return; }
 
     button.disabled = true;
     button.textContent = 'Generating…';
     try {
-      const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_GENERATE', goal });
+      const result = await ext.runtime.sendMessage({ type: 'TASKOPS_GENERATE', goal });
       if (!result?.ok) {
         if (result?.code === 'UNAUTHORIZED') {
           showAuthScreen(root, 'signin');
@@ -262,7 +285,7 @@ function createOverlay() {
         sourceTitle: document.title,
         sourceUrl: location.href,
         tools: workflow.tools,
-        steps: workflow.steps.map(text => ({ id: makeId(), text, done: false })),
+        steps: workflow.steps.map(unpackStep),
         created: Date.now()
       });
       input.value = '';
@@ -318,6 +341,7 @@ function createOverlay() {
       remove.setAttribute('aria-label', `Delete ${task.title}`);
       remove.textContent = '×';
       remove.addEventListener('click', () => {
+        if (!editable) { showNotice('Reopen TaskOps before editing.'); return; }
         tasks = tasks.filter(item => item.id !== task.id);
         saveTasks();
         renderTasks();
@@ -332,6 +356,7 @@ function createOverlay() {
         checkbox.type = 'checkbox';
         checkbox.checked = step.done;
         checkbox.addEventListener('change', () => {
+          if (!editable) { checkbox.checked = step.done; showNotice('Reopen TaskOps before editing.'); return; }
           step.done = checkbox.checked;
           saveTasks();
           renderTasks();
@@ -388,10 +413,11 @@ function createOverlay() {
   async function refreshAuthView(root) {
     let status = null;
     try {
-      status = await chrome.runtime.sendMessage({ type: 'TASKOPS_AUTH_STATUS' });
+      status = await ext.runtime.sendMessage({ type: 'TASKOPS_AUTH_STATUS' });
     } catch (_) {}
-    if (status?.configured && !status?.signedIn) {
+    if (!status?.ok || !status?.signedIn) {
       showAuthScreen(root, 'signin');
+      if (status?.error) showAuthError(root, status.error);
       return false;
     }
     showAppScreen(root, status?.signedIn ? status.email : '');
@@ -400,7 +426,7 @@ function createOverlay() {
 
   async function afterSignedIn(root) {
     showAppScreen(root, '');
-    const status = await chrome.runtime.sendMessage({ type: 'TASKOPS_AUTH_STATUS' }).catch(() => null);
+    const status = await ext.runtime.sendMessage({ type: 'TASKOPS_AUTH_STATUS' }).catch(() => null);
     showAppScreen(root, status?.email || '');
     await loadTasks();
     renderTasks();
@@ -412,7 +438,9 @@ function createOverlay() {
       button.addEventListener('click', () => setAuthMode(root, button.dataset.goto));
     });
     root.querySelector('.signout').addEventListener('click', async () => {
-      await chrome.runtime.sendMessage({ type: 'TASKOPS_SIGN_OUT' }).catch(() => {});
+      await saves;
+      await ext.runtime.sendMessage({ type: 'TASKOPS_SIGN_OUT' }).catch(() => {});
+      editable = false; workspaceUserId = null; workspaceRevision = null;
       tasks = [];
       renderTasks();
       showAuthScreen(root, 'signin');
@@ -426,17 +454,17 @@ function createOverlay() {
       const button = form.querySelector('button[type=submit]');
       button.disabled = true;
       try {
-        const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_SIGN_IN', email, password });
-        if (result?.ok) { await afterSignedIn(root); return; }
-        if (result?.code === 'UserNotConfirmedException') {
+        const result = await ext.runtime.sendMessage({ type: 'TASKOPS_SIGN_IN', email, password });
+        if (result?.ok) { form.elements.password.value = ''; await afterSignedIn(root); return; }
+        if (result?.code === 'email_not_confirmed') {
           pendingEmail = email;
           root.querySelector('.confirm-email').textContent = email;
           setAuthMode(root, 'confirm');
           return;
         }
         showAuthError(root, result?.error || 'Sign in failed. Try again.');
-      } catch (_) {
-        showAuthError(root, 'TaskOps could not reach the extension background worker.');
+      } catch (error) {
+        showAuthError(root, error.message || 'TaskOps could not reach the extension background worker.');
       } finally {
         button.disabled = false;
       }
@@ -450,16 +478,17 @@ function createOverlay() {
       const button = form.querySelector('button[type=submit]');
       button.disabled = true;
       try {
-        const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_SIGN_UP', email, password });
+        const result = await ext.runtime.sendMessage({ type: 'TASKOPS_SIGN_UP', email, password });
         if (result?.ok) {
+          form.elements.password.value = '';
           pendingEmail = email;
           root.querySelector('.confirm-email').textContent = email;
           setAuthMode(root, 'confirm');
           return;
         }
         showAuthError(root, result?.error || 'Could not create the account. Try again.');
-      } catch (_) {
-        showAuthError(root, 'TaskOps could not reach the extension background worker.');
+      } catch (error) {
+        showAuthError(root, error.message || 'TaskOps could not reach the extension background worker.');
       } finally {
         button.disabled = false;
       }
@@ -467,24 +496,36 @@ function createOverlay() {
     root.querySelector('.auth-confirm').addEventListener('submit', async event => {
       event.preventDefault();
       const form = event.target;
-      const code = form.elements.code.value.trim();
-      showAuthError(root, '');
       const button = form.querySelector('button[type=submit]');
       button.disabled = true;
+      showAuthError(root, '');
       try {
-        const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_CONFIRM_SIGN_UP', email: pendingEmail, code });
-        if (result?.ok) { root.querySelector('.auth-signin').elements.email.value = pendingEmail; setAuthMode(root, 'signin'); showNotice('Email confirmed. Sign in to continue.'); return; }
-        showAuthError(root, result?.error || 'That code was not accepted.');
-      } catch (_) {
-        showAuthError(root, 'TaskOps could not reach the extension background worker.');
-      } finally {
-        button.disabled = false;
-      }
+        const result = await ext.runtime.sendMessage({ type: 'TASKOPS_CONFIRM_SIGN_UP', email: pendingEmail, code: form.elements.code.value.trim() });
+        if (!result?.ok) throw new Error(result?.error || 'Verification failed.');
+        form.elements.code.value = '';
+        await afterSignedIn(root);
+      } catch (error) { showAuthError(root, error.message); }
+      finally { button.disabled = false; }
     });
     root.querySelector('.resend').addEventListener('click', async () => {
       showAuthError(root, '');
-      const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_RESEND_CODE', email: pendingEmail }).catch(() => null);
-      showNotice(result?.ok ? 'A new code is on its way.' : (result?.error || 'Could not resend the code.'));
+      const result = await ext.runtime.sendMessage({ type: 'TASKOPS_RESEND_CODE', email: pendingEmail }).catch(() => null);
+      showNotice(result?.ok ? 'Check your email and enter the newest code.' : (result?.error || 'Could not resend the email.'));
+    });
+    root.querySelector('.auth-reset').addEventListener('submit', async event => {
+      event.preventDefault();
+      const form = event.target;
+      const button = form.querySelector('button[type=submit]');
+      button.disabled = true;
+      showAuthError(root, '');
+      try {
+        const result = await ext.runtime.sendMessage({ type: 'TASKOPS_RESET_PASSWORD', email: pendingEmail, code: form.elements.code.value.trim(), password: form.elements.password.value });
+        if (!result?.ok) throw new Error(result?.error || 'Password reset failed.');
+        form.reset();
+        setAuthMode(root, 'signin');
+        showNotice('Password updated. Sign in with your new password.');
+      } catch (error) { showAuthError(root, error.message); }
+      finally { button.disabled = false; }
     });
     root.querySelector('.auth-forgot').addEventListener('submit', async event => {
       event.preventDefault();
@@ -494,34 +535,18 @@ function createOverlay() {
       const button = form.querySelector('button[type=submit]');
       button.disabled = true;
       try {
-        const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_FORGOT_PASSWORD', email });
+        const result = await ext.runtime.sendMessage({ type: 'TASKOPS_FORGOT_PASSWORD', email });
         if (result?.ok) {
           pendingEmail = email;
           root.querySelector('.reset-email').textContent = email;
+          root.querySelector('.auth-reset').reset();
           setAuthMode(root, 'reset');
+          showNotice('If the account exists, a reset code has been requested.');
           return;
         }
         showAuthError(root, result?.error || 'Could not send the reset code.');
-      } catch (_) {
-        showAuthError(root, 'TaskOps could not reach the extension background worker.');
-      } finally {
-        button.disabled = false;
-      }
-    });
-    root.querySelector('.auth-reset').addEventListener('submit', async event => {
-      event.preventDefault();
-      const form = event.target;
-      const code = form.elements.code.value.trim();
-      const password = form.elements.password.value;
-      showAuthError(root, '');
-      const button = form.querySelector('button[type=submit]');
-      button.disabled = true;
-      try {
-        const result = await chrome.runtime.sendMessage({ type: 'TASKOPS_RESET_PASSWORD', email: pendingEmail, code, password });
-        if (result?.ok) { root.querySelector('.auth-signin').elements.email.value = pendingEmail; setAuthMode(root, 'signin'); showNotice('Password reset. Sign in with your new password.'); return; }
-        showAuthError(root, result?.error || 'Could not reset the password.');
-      } catch (_) {
-        showAuthError(root, 'TaskOps could not reach the extension background worker.');
+      } catch (error) {
+        showAuthError(root, error.message || 'TaskOps could not reach the extension background worker.');
       } finally {
         button.disabled = false;
       }
@@ -538,6 +563,8 @@ function createOverlay() {
     host.style.display = opening ? 'block' : 'none';
     if (!opening) return;
     const root = host.shadowRoot;
+    await saves;
+    editable = false;
     const appReady = await refreshAuthView(root);
     if (!appReady) return;
     await loadTasks();
@@ -545,7 +572,7 @@ function createOverlay() {
     setTimeout(() => root.querySelector('textarea')?.focus(), 0);
   }
 
-  chrome.runtime.onMessage.addListener(message => {
-    if (message?.type === 'TASKOPS_TOGGLE') toggle();
+  ext.runtime.onMessage.addListener(message => {
+    if (message?.type === 'TASKOPS_TOGGLE') toggle().catch(error => { if (host) showNotice(error.message); });
   });
 })();

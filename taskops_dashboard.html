@@ -445,15 +445,21 @@
       <form class="auth-form" id="confirmForm" novalidate hidden>
         <p class="auth-lead" style="margin:0">
           Check the inbox for <b id="confirmEmail"></b>
-          and click the confirmation link.
+          and enter the verification code below.
         </p>
 
+        <div>
+          <label for="confirmCode">Verification code</label>
+          <input class="field" id="confirmCode" name="code" type="text" inputmode="numeric"
+                 autocomplete="one-time-code" required pattern="[0-9]{6,10}" maxlength="10" placeholder="Verification code">
+        </div>
+        <button class="btn primary" id="confirmSubmit" type="submit">Confirm email</button>
         <p class="auth-error" id="confirmError" role="alert"></p>
         <p class="auth-info" id="confirmInfo" role="status"></p>
 
         <div class="auth-links">
           <button class="link-button" id="resendCode" type="button">
-            Resend confirmation email
+            Resend code
           </button>
           <button class="link-button" id="confirmBackToSignIn" type="button">
             Back to sign in
@@ -463,7 +469,7 @@
 
       <form class="auth-form" id="forgotForm" novalidate hidden>
         <p class="auth-lead" style="margin:0">
-          Enter your email and we will send a password reset link.
+          Enter your email and we will send a password reset code.
         </p>
 
         <div>
@@ -476,7 +482,7 @@
         <p class="auth-error" id="forgotError" role="alert"></p>
 
         <button class="btn primary" id="forgotSubmit" type="submit">
-          Send reset link
+          Send reset code
         </button>
 
         <div class="auth-links">
@@ -488,9 +494,14 @@
 
       <form class="auth-form" id="resetForm" novalidate hidden>
         <p class="auth-lead" style="margin:0">
-          Choose a new password.
+          Enter the code emailed to <b id="resetEmail"></b> and choose a new password.
         </p>
 
+        <div>
+          <label for="resetCode">Reset code</label>
+          <input class="field" id="resetCode" name="code" type="text" inputmode="numeric"
+                 autocomplete="one-time-code" required pattern="[0-9]{6,10}" maxlength="10" placeholder="Reset code">
+        </div>
         <div>
           <label for="resetPassword">New password</label>
           <input class="field" id="resetPassword" name="password"
@@ -768,8 +779,9 @@
         pendingEmail = email;
         $('confirmEmail').textContent = email;
         $('confirmError').textContent = '';
+        $('confirmCode').value = '';
         $('confirmInfo').textContent =
-          'Click the link in your email, then return to TaskOps.';
+          'Enter the newest verification code from your email.';
         showAuthScreen('confirm');
       }
 
@@ -811,9 +823,28 @@
 
       $('topSignOut').addEventListener('click', signOut);
 
-      // This panel has no code to submit.
-      $('confirmForm').addEventListener('submit', event => {
+      $('confirmForm').addEventListener('submit', async event => {
         event.preventDefault();
+        $('confirmError').textContent = '';
+        setBusy('confirmSubmit', true, 'Confirm email');
+        try {
+          const token = $('confirmCode').value.trim();
+          if (!pendingEmail || !/^\d{6,10}$/.test(token)) throw new Error('Enter the code from your newest email.');
+          const { data, error } = await supabaseClient.auth.verifyOtp({
+            email: pendingEmail, token, type: 'email'
+          });
+          if (error) throw error;
+          if (!data.session) throw new Error('Verification did not return a session. Please sign in.');
+          cachedSession = data.session;
+          $('confirmCode').value = '';
+          recoveryMode = false;
+          hideAuthScreen();
+          if (!state) bootApp();
+        } catch (error) {
+          $('confirmError').textContent = error.message;
+        } finally {
+          setBusy('confirmSubmit', false, 'Confirm email');
+        }
       });
 
       $('signInForm').addEventListener('submit', async event => {
@@ -887,7 +918,7 @@
 
       $('resendCode').addEventListener('click', async () => {
         $('confirmError').textContent = '';
-        setBusy('resendCode', true, 'Resend confirmation email');
+        setBusy('resendCode', true, 'Resend code');
 
         try {
           const { error } = await supabaseClient.auth.resend({
@@ -901,11 +932,11 @@
           if (error) throw error;
 
           $('confirmInfo').textContent =
-            'A confirmation email has been requested. Check your inbox.';
+            'A new code has been requested. Use the newest email.';
         } catch (error) {
           $('confirmError').textContent = error.message;
         } finally {
-          setBusy('resendCode', false, 'Resend confirmation email');
+          setBusy('resendCode', false, 'Resend code');
         }
       });
 
@@ -915,7 +946,7 @@
         const email = $('forgotEmail').value.trim().toLowerCase();
 
         $('forgotError').textContent = '';
-        setBusy('forgotSubmit', true, 'Send reset link');
+        setBusy('forgotSubmit', true, 'Send reset code');
 
         try {
           const { error } =
@@ -925,14 +956,18 @@
 
           if (error) throw error;
 
-          toast(
-            'If this account exists, check its email for a reset link.'
-          );
-          setAuthMode('signIn');
+          pendingEmail = email;
+          recoveryMode = false;
+          $('resetEmail').textContent = email;
+          $('resetCode').value = '';
+          $('resetPassword').value = '';
+          $('resetError').textContent = '';
+          setAuthMode('reset');
+          toast('If this account exists, check its email for a reset code.');
         } catch (error) {
           $('forgotError').textContent = error.message;
         } finally {
-          setBusy('forgotSubmit', false, 'Send reset link');
+          setBusy('forgotSubmit', false, 'Send reset code');
         }
       });
 
@@ -945,14 +980,17 @@
         setBusy('resetSubmit', true, 'Reset password');
 
         try {
+          if (password.length < 8) throw new Error('Use a password of at least 8 characters.');
           if (!recoveryMode || !cachedSession) {
-            throw new Error(
-              'Open a valid password reset link from your email first.'
-            );
-          }
-
-          if (password.length < 8) {
-            throw new Error('Use a password of at least 8 characters.');
+            const token = $('resetCode').value.trim();
+            if (!pendingEmail || !/^\d{6,10}$/.test(token)) throw new Error('Enter the reset code from your newest email.');
+            recoveryMode = true;
+            const { data, error } = await supabaseClient.auth.verifyOtp({
+              email: pendingEmail, token, type: 'recovery'
+            }).catch(error => { recoveryMode = false; throw error; });
+            if (error) { recoveryMode = false; throw error; }
+            if (!data.session) { recoveryMode = false; throw new Error('Reset verification did not return a session.'); }
+            cachedSession = data.session;
           }
 
           const { error } = await supabaseClient.auth.updateUser({
@@ -962,6 +1000,7 @@
           if (error) throw error;
 
           $('resetPassword').value = '';
+          $('resetCode').value = '';
           recoveryMode = false;
 
           const { error: signOutError } =

@@ -1,385 +1,163 @@
 'use strict';
-
-try {
-  importScripts('config.js');
-} catch (_) {
-  globalThis.TASKOPS_CONFIG = {};
+const ext = globalThis.browser || globalThis.chrome;
+const AUTH = 'taskops.supabase.auth.v1';
+const RECOVERY = 'taskops.supabase.recovery.v1';
+const BASE = 'taskops.overlay.tasks.v1';
+let queue = Promise.resolve();
+function settings() {
+  const c = globalThis.TASKOPS_SUPABASE_CONFIG;
+  if (!c?.url || !c?.publishableKey) throw new Error('Configure extension supabase-config.js and reload the extension.');
+  return c;
 }
-
-const AUTH_KEY = 'taskops.auth.v1';
-const BASE_STORAGE_KEY = 'taskops.overlay.tasks.v1';
-
-function cognitoConfig() {
-  const c = (globalThis.TASKOPS_CONFIG || {}).cognito;
-  return c && c.userPoolId && c.clientId && c.region ? c : null;
-}
-
-async function cognitoRequest(action, payload) {
-  const cfg = cognitoConfig();
-  if (!cfg) {
-    const error = new Error('Sign-in is not configured. Re-run the backend deploy to enable Amazon Cognito.');
-    error.code = 'NOT_CONFIGURED';
-    throw error;
-  }
-  let response;
-  try {
-    response = await fetch(`https://cognito-idp.${cfg.region}.amazonaws.com/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-amz-json-1.1', 'X-Amz-Target': `AWSCognitoIdentityProviderService.${action}` },
-      body: JSON.stringify(payload)
-    });
-  } catch (_) {
-    const error = new Error('TaskOps could not reach Amazon Cognito. Check your connection and try again.');
-    error.code = 'NETWORK';
-    throw error;
-  }
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const headerType = response.headers.get('x-amzn-ErrorType')?.split(':')[0] || '';
-    const code = String(body?.__type || headerType || '').split('#').pop();
-    const cognitoMessage = body?.message || body?.Message || response.headers.get('x-amzn-ErrorMessage') || '';
-    const messages = {
-      IncorrectUsernamePasswordException: 'Incorrect email or password.',
-      UserNotFoundException: 'Incorrect email or password.',
-      NotAuthorizedException: 'Incorrect email or password, or your session expired.',
-      UserNotConfirmedException: 'Please confirm your email before signing in.',
-      UsernameExistsException: 'An account with that email already exists.',
-      InvalidPasswordException: 'Password must be at least 8 characters and include an uppercase letter, a lowercase letter, and a number.',
-      InvalidParameterException: 'Check the details and try again.',
-      CodeMismatchException: 'That code is not valid. Check the email and try again.',
-      ExpiredCodeException: 'That code has expired. Request a new one.',
-      LimitExceededException: 'Too many attempts. Wait a moment and try again.',
-      TooManyRequestsException: 'Too many attempts. Wait a moment and try again.',
-      CodeDeliveryFailureException: 'Cognito could not send the verification email. Try again or ask the account owner to check the sender.',
-      PasswordResetRequiredException: 'You need to reset your password before signing in.'
-    };
-    const error = new Error(messages[code] || cognitoMessage || `Amazon Cognito rejected the request (${code || 'unknown error'}).`);
-    error.code = code;
-    throw error;
-  }
-  return body;
-}
-
-function decodeJwtSub(token) {
-  try {
-    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const json = decodeURIComponent(atob(part).split('').map(ch => '%' + ('00' + ch.charCodeAt(0).toString(16)).slice(-2)).join(''));
-    return JSON.parse(json)?.sub || null;
-  } catch (_) {
-    return null;
-  }
-}
-
-async function readAuth() {
-  try {
-    const stored = await chrome.storage.local.get(AUTH_KEY);
-    const session = stored[AUTH_KEY];
-    return session && session.idToken && session.sub ? session : null;
-  } catch (_) {
-    return null;
-  }
-}
-
-async function writeAuth(session) {
-  await chrome.storage.local.set({ [AUTH_KEY]: session });
-}
-
-async function clearAuth() {
-  try { await chrome.storage.local.remove(AUTH_KEY); } catch (_) {}
-}
-
-function sessionFromResult(email, result, previousRefreshToken) {
-  const idToken = result?.AuthenticationResult?.IdToken;
-  if (!idToken) return null;
-  return {
-    email,
-    sub: decodeJwtSub(idToken),
-    idToken,
-    refreshToken: result?.AuthenticationResult?.RefreshToken || previousRefreshToken,
-    expiresAt: Date.now() + ((result?.AuthenticationResult?.ExpiresIn || 3600) * 1000)
-  };
-}
-
-async function establishSession(email, password) {
-  const cfg = cognitoConfig();
-  const result = await cognitoRequest('InitiateAuth', {
-    AuthFlow: 'USER_PASSWORD_AUTH',
-    ClientId: cfg.clientId,
-    AuthParameters: { USERNAME: email, PASSWORD: password }
+async function request(path, { method = 'GET', body, token, headers = {} } = {}) {
+  const c = settings();
+  const response = await fetch(c.url.replace(/\/+$/, '') + path, {
+    method, headers: { apikey: c.publishableKey, 'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000)
   });
-  const session = sessionFromResult(email, result, null);
-  if (!session) {
-    const error = new Error('Amazon Cognito did not return a session.');
-    error.code = 'NO_SESSION';
-    throw error;
-  }
-  await writeAuth(session);
-  return session;
-}
-
-async function refreshSession() {
-  const cfg = cognitoConfig();
-  const current = await readAuth();
-  if (!cfg || !current?.refreshToken) return null;
-  try {
-    const result = await cognitoRequest('InitiateAuth', {
-      AuthFlow: 'REFRESH_TOKEN_AUTH',
-      ClientId: cfg.clientId,
-      AuthParameters: { REFRESH_TOKEN: current.refreshToken }
-    });
-    const session = sessionFromResult(current.email, result, current.refreshToken);
-    if (!session) return null;
-    await writeAuth(session);
-    return session;
-  } catch (_) {
-    await clearAuth();
-    return null;
-  }
-}
-
-async function currentSession() {
-  const current = await readAuth();
-  if (!current) return null;
-  if (Date.now() > current.expiresAt - 60000) return refreshSession();
-  return current;
-}
-
-async function authHeaders() {
-  const session = await currentSession();
-  return session?.idToken ? { Authorization: `Bearer ${session.idToken}` } : {};
-}
-
-function storageKeyFor(session) {
-  return session?.sub ? `${BASE_STORAGE_KEY}.${session.sub}` : BASE_STORAGE_KEY;
-}
-
-async function generateWorkflow(goal) {
-  const { apiUrl, apiKey } = globalThis.TASKOPS_CONFIG || {};
-  if (!apiUrl || !apiKey) {
-    throw new Error('TaskOps AI is not configured. Deploy the backend, then reload the extension.');
-  }
-
-  let response;
-  try {
-    response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Api-Key': apiKey, ...(await authHeaders()) },
-      body: JSON.stringify({ goal, category: 'auto' })
-    });
-  } catch (_) {
-    throw new Error('TaskOps could not reach the AI service.');
-  }
-
-  const body = await response.json().catch(() => ({}));
+  const text = await response.text();
+  let result; try { result = text ? JSON.parse(text) : null; } catch (_) {}
   if (!response.ok) {
-    if (response.status === 401) {
-      const error = new Error('Your session expired. Sign in again.');
-      error.code = 'UNAUTHORIZED';
+    const error = new Error(result?.msg || result?.message || result?.error_description || 'Supabase request failed.');
+    error.code = result?.error_code || result?.code || (response.status === 401 ? 'UNAUTHORIZED' : 'REQUEST_FAILED');
+    error.status = response.status; throw error;
+  }
+  return result;
+}
+async function readSession() { return (await ext.storage.local.get(AUTH))[AUTH] || null; }
+async function storeSession(data) {
+  if (!data?.access_token || !data?.refresh_token || !data?.user?.id) throw new Error('Confirm your email before signing in.');
+  const session = { accessToken: data.access_token, refreshToken: data.refresh_token, sub: data.user.id,
+    email: data.user.email, expiresAt: data.expires_at ? data.expires_at * 1000 : Date.now() + data.expires_in * 1000 };
+  await ext.storage.local.set({ [AUTH]: session }); return session;
+}
+async function session() {
+  let s = await readSession();
+  if (s && Date.now() >= s.expiresAt - 60000) {
+    try { s = await storeSession(await request('/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST', body: { refresh_token: s.refreshToken }
+    })); } catch (error) {
+      if (error.status === 400 || error.status === 401) await ext.storage.local.remove(AUTH);
       throw error;
     }
-    if (response.status === 403) throw new Error('TaskOps AI access was denied. Refresh the local API configuration.');
-    if (response.status === 429) throw new Error('TaskOps AI is busy or the daily limit was reached. Try again later.');
-    throw new Error(body?.error?.message || 'TaskOps could not generate this workflow.');
   }
-  return body.workflow;
+  if (!s) { const e = new Error('Sign in first.'); e.code = 'UNAUTHORIZED'; throw e; }
+  return s;
 }
-
-let cachedProfile = null;
-
-function apiRoot() {
-  return String((globalThis.TASKOPS_CONFIG || {}).apiUrl || '').replace(/\/workflow\/?$/, '');
-}
-
-async function readLocal(session) {
-  const key = storageKeyFor(session);
-  const stored = await chrome.storage.local.get(key);
-  const cached = stored[key];
-  if (Array.isArray(cached)) return { tasks: cached, profile: null };
-  if (cached && Array.isArray(cached.tasks)) return { tasks: cached.tasks, profile: cached.profile || null };
-  return { tasks: [], profile: null };
-}
-
-async function writeLocal(tasks, profile, session) {
-  const key = storageKeyFor(session);
-  const record = profile ? { tasks, profile } : { tasks };
-  await chrome.storage.local.set({ [key]: record });
-}
-
-async function apiFetch(path, options = {}) {
-  const { apiKey } = globalThis.TASKOPS_CONFIG || {};
-  const root = apiRoot();
-  if (!root || !apiKey) throw new Error('TaskOps is not configured. Deploy the backend, then reload the extension.');
-  const response = await fetch(`${root}${path}`, {
-    method: options.method || 'GET',
-    headers: { 'Content-Type': 'application/json', 'X-Api-Key': apiKey, ...(await authHeaders()) },
-    body: options.body
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(body?.error?.message || 'TaskOps could not sync workflows.');
-    error.status = response.status;
-    throw error;
-  }
-  return body;
-}
-
-async function loadWorkspace() {
-  const configured = !!cognitoConfig();
-  const session = configured ? await currentSession() : null;
-  if (configured && !session) return { authRequired: true };
-
-  const local = await readLocal(session);
-  if (local.profile) cachedProfile = local.profile;
+const cacheKey = s => `${BASE}.supabase.${s.sub}`;
+const workspacePath = s => `/rest/v1/workspaces?user_id=eq.${encodeURIComponent(s.sub)}`;
+async function load() {
+  const s = await session();
   try {
-    const remote = await apiFetch('/state');
-    if (remote?.initialized && Array.isArray(remote.tasks)) {
-      cachedProfile = remote.profile || cachedProfile;
-      await writeLocal(remote.tasks, cachedProfile, session);
-      return remote.tasks;
-    }
-    if (local.tasks.length) {
-      await saveWorkspace(local.tasks);
-      return local.tasks;
-    }
+    const rows = await request(workspacePath(s) + '&select=tasks,profile,updated_at', { token: s.accessToken });
+    const row = rows[0];
+    const record = { tasks: row?.tasks || [], profile: row?.profile || { name: 'TaskOps User' }, revision: row?.updated_at || null };
+    await ext.storage.local.set({ [cacheKey(s)]: record });
+    return { ...record, userId: s.sub };
   } catch (error) {
-    if (configured && error?.status === 401) return { authRequired: true };
-    return local.tasks;
+    const cache = (await ext.storage.local.get(cacheKey(s)))[cacheKey(s)];
+    if (!cache) throw error;
+    return { ...cache, userId: s.sub, offline: true, warning: 'Showing cached tasks. Reopen TaskOps when connected before editing.' };
   }
-  return local.tasks;
 }
-
-async function saveWorkspace(tasks) {
-  const configured = !!cognitoConfig();
-  const session = configured ? await currentSession() : null;
-  const profile = cachedProfile;
-  await writeLocal(tasks, profile, session);
-  if (configured && !session) return;
-  try {
-    const body = { tasks };
-    if (profile) body.profile = profile;
-    const saved = await apiFetch('/state', { method: 'PUT', body: JSON.stringify(body) });
-    if (saved?.profile) {
-      cachedProfile = saved.profile;
-      await writeLocal(saved.tasks || tasks, cachedProfile, session);
+async function save(message) {
+  const s = await session();
+  if (message.userId !== s.sub) throw new Error('Account changed. Reopen TaskOps.');
+  if (!Array.isArray(message.tasks)) throw new Error('Invalid tasks.');
+  await ext.storage.local.set({ [`${cacheKey(s)}.unsaved`]: { tasks: message.tasks, at: Date.now() } });
+  let rows;
+  if (message.revision) {
+    rows = await request(workspacePath(s) + '&updated_at=eq.' + encodeURIComponent(message.revision), {
+      method: 'PATCH', token: s.accessToken, body: { tasks: message.tasks }, headers: { Prefer: 'return=representation' }
+    });
+    if (!rows.length) throw new Error('Workspace changed elsewhere. Reopen TaskOps before editing. Your attempted changes are in the extension backup.');
+  } else {
+    rows = await request('/rest/v1/workspaces', { method: 'POST', token: s.accessToken,
+      body: { user_id: s.sub, tasks: message.tasks, profile: { name: 'TaskOps User' } }, headers: { Prefer: 'return=representation' } });
+  }
+  const row = rows[0];
+  await ext.storage.local.set({ [cacheKey(s)]: { tasks: row.tasks, profile: row.profile, revision: row.updated_at } });
+  await ext.storage.local.remove(`${cacheKey(s)}.unsaved`);
+  return { revision: row.updated_at };
+}
+async function generate(goal) {
+  const s = await session(), c = globalThis.TASKOPS_CONFIG || {};
+  if (!c.apiUrl || !c.apiKey) throw new Error('AWS AI configuration is missing from config.js.');
+  const response = await fetch(c.apiUrl, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Api-Key': c.apiKey, Authorization: `Bearer ${s.accessToken}` },
+    body: JSON.stringify({ goal, category: 'auto' }), signal: AbortSignal.timeout(40000) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(response.status === 401 ? 'AWS rejected the Supabase token. Check the deployed authorizer.' : result?.error?.message || 'AI request failed.');
+  return { workflow: result.workflow };
+}
+function redirect(path) {
+  return settings().dashboardUrl ? path + '?redirect_to=' + encodeURIComponent(settings().dashboardUrl) : path;
+}
+async function handle(m) {
+  switch (m.type) {
+    case 'TASKOPS_CONFIRM_SIGN_UP': {
+      if (!m.email || !/^\d{6,10}$/.test(m.code || '')) throw new Error('Enter the code from your newest email.');
+      const s = await storeSession(await request('/auth/v1/verify', {
+        method: 'POST', body: { email: m.email, token: m.code, type: 'email' }
+      }));
+      return { email: s.email };
     }
-  } catch (_) {}
+    case 'TASKOPS_RESET_PASSWORD': {
+      if (!m.email || typeof m.password !== 'string' || m.password.length < 8) throw new Error('Enter your email and a password of at least 8 characters.');
+      let recovery = (await ext.storage.local.get(RECOVERY))[RECOVERY];
+      if (!recovery || recovery.email !== m.email || recovery.expiresAt <= Date.now()) {
+        if (!/^\d{6,10}$/.test(m.code || '')) throw new Error('Enter the reset code from your newest email.');
+        const data = await request('/auth/v1/verify', {
+          method: 'POST', body: { email: m.email, token: m.code, type: 'recovery' }
+        });
+        if (!data?.access_token) throw new Error('Reset verification did not return a session.');
+        recovery = { email: m.email, token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 };
+        await ext.storage.local.set({ [RECOVERY]: recovery });
+      }
+      await request('/auth/v1/user', { method: 'PUT', token: recovery.token, body: { password: m.password } });
+      await ext.storage.local.remove(RECOVERY);
+      try { await request('/auth/v1/logout?scope=local', { method: 'POST', token: recovery.token }); } catch (_) {}
+      return {};
+    }
+    case 'TASKOPS_AUTH_STATUS': {
+      settings(); if (!await readSession()) return { configured: true, signedIn: false };
+      const s = await session(); return { configured: true, signedIn: true, email: s.email };
+    }
+    case 'TASKOPS_SIGN_IN': {
+      const s = await storeSession(await request('/auth/v1/token?grant_type=password', { method: 'POST', body: { email: m.email, password: m.password } })); return { email: s.email };
+    }
+    case 'TASKOPS_SIGN_UP': await request(redirect('/auth/v1/signup'), { method: 'POST', body: { email: m.email, password: m.password } }); return {};
+    case 'TASKOPS_RESEND_CODE': await request(redirect('/auth/v1/resend'), { method: 'POST', body: { type: 'signup', email: m.email } }); return {};
+    case 'TASKOPS_FORGOT_PASSWORD':
+      await request(redirect('/auth/v1/recover'), { method: 'POST', body: { email: m.email } });
+      await ext.storage.local.remove(RECOVERY);
+      return {};
+    case 'TASKOPS_SIGN_OUT': {
+      const s = await readSession();
+      if (s) { try { await request('/auth/v1/logout?scope=local', { method: 'POST', token: s.accessToken }); } catch (_) {} }
+      await ext.storage.local.remove(AUTH);
+      await ext.storage.local.remove(RECOVERY);
+      return {};
+    }
+    case 'TASKOPS_STATE_LOAD': return load();
+    case 'TASKOPS_STATE_SAVE': return save(m);
+    case 'TASKOPS_GENERATE': return generate(m.goal);
+    case 'TASKOPS_EXPORT_BACKUP': {
+      const stored = await ext.storage.local.get(null);
+      return { backup: Object.fromEntries(Object.entries(stored).filter(([k]) => k.startsWith(BASE))) };
+    }
+    default: throw new Error('Unsupported TaskOps operation.');
+  }
 }
-
-async function authStatus() {
-  const cfg = cognitoConfig();
-  if (!cfg) return { configured: false, signedIn: false };
-  const session = await currentSession();
-  return session
-    ? { configured: true, signedIn: true, email: session.email }
-    : { configured: true, signedIn: false };
-}
-
-chrome.action.onClicked.addListener(async tab => {
+ext.action.onClicked.addListener(async tab => {
   if (!tab.id) return;
-  try {
-    await chrome.tabs.sendMessage(tab.id, { type: 'TASKOPS_TOGGLE' });
-  } catch (_) {
-    await chrome.action.setBadgeBackgroundColor({ color: '#fb7185', tabId: tab.id });
-    await chrome.action.setBadgeText({ text: '!', tabId: tab.id });
-    setTimeout(() => chrome.action.setBadgeText({ text: '', tabId: tab.id }), 1800);
-  }
+  try { await ext.tabs.sendMessage(tab.id, { type: 'TASKOPS_TOGGLE' }); }
+  catch (_) { await ext.action.setBadgeBackgroundColor({ color: '#fb7185', tabId: tab.id }); await ext.action.setBadgeText({ text: '!', tabId: tab.id }); }
 });
-
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === 'TASKOPS_GENERATE') {
-    generateWorkflow(message.goal)
-      .then(workflow => sendResponse({ ok: true, workflow }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_STATE_LOAD') {
-    loadWorkspace()
-      .then(result => {
-        if (result && result.authRequired) {
-          sendResponse({ ok: false, authRequired: true, tasks: [] });
-        } else {
-          sendResponse({ ok: true, tasks: result });
-        }
-      })
-      .catch(() => sendResponse({ ok: false, tasks: [] }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_STATE_SAVE') {
-    saveWorkspace(Array.isArray(message.tasks) ? message.tasks : [])
-      .then(() => sendResponse({ ok: true }))
-      .catch(error => sendResponse({ ok: false, error: error.message }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_AUTH_STATUS') {
-    authStatus()
-      .then(status => sendResponse({ ok: true, ...status }))
-      .catch(() => sendResponse({ ok: false, configured: !!cognitoConfig(), signedIn: false }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_SIGN_IN') {
-    const email = String(message.email || '').trim().toLowerCase();
-    establishSession(email, String(message.password || ''))
-      .then(session => sendResponse({ ok: true, email: session.email }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_SIGN_UP') {
-    const cfg = cognitoConfig();
-    const email = String(message.email || '').trim().toLowerCase();
-    if (!cfg) {
-      sendResponse({ ok: false, error: 'Sign-in is not configured. Re-run the backend deploy to enable Amazon Cognito.' });
-      return true;
-    }
-    cognitoRequest('SignUp', {
-      ClientId: cfg.clientId,
-      Username: email,
-      Password: String(message.password || ''),
-      UserAttributes: [{ Name: 'email', Value: email }]
-    })
-      .then(() => sendResponse({ ok: true, email }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_CONFIRM_SIGN_UP') {
-    const cfg = cognitoConfig();
-    const email = String(message.email || '').trim().toLowerCase();
-    cognitoRequest('ConfirmSignUp', { ClientId: cfg?.clientId, Username: email, ConfirmationCode: String(message.code || '').trim() })
-      .then(() => sendResponse({ ok: true }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_RESEND_CODE') {
-    const cfg = cognitoConfig();
-    const email = String(message.email || '').trim().toLowerCase();
-    cognitoRequest('ResendConfirmationCode', { ClientId: cfg?.clientId, Username: email })
-      .then(() => sendResponse({ ok: true }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_FORGOT_PASSWORD') {
-    const cfg = cognitoConfig();
-    const email = String(message.email || '').trim().toLowerCase();
-    cognitoRequest('ForgotPassword', { ClientId: cfg?.clientId, Username: email })
-      .then(() => sendResponse({ ok: true }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_RESET_PASSWORD') {
-    const cfg = cognitoConfig();
-    const email = String(message.email || '').trim().toLowerCase();
-    cognitoRequest('ConfirmForgotPassword', {
-      ClientId: cfg?.clientId,
-      Username: email,
-      ConfirmationCode: String(message.code || '').trim(),
-      Password: String(message.password || '')
-    })
-      .then(() => sendResponse({ ok: true }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null }));
-    return true;
-  }
-  if (message?.type === 'TASKOPS_SIGN_OUT') {
-    clearAuth().then(() => sendResponse({ ok: true }));
-    return true;
-  }
-  return false;
+ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message?.type?.startsWith('TASKOPS_') || sender.id !== ext.runtime.id) return false;
+  const op = queue.catch(() => {}).then(() => handle(message)); queue = op;
+  op.then(result => sendResponse({ ok: true, ...result })).catch(error => sendResponse({ ok: false, error: error.message, code: error.code || null, authRequired: error.code === 'UNAUTHORIZED' }));
+  return true;
 });
