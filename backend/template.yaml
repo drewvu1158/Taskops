@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: TaskOps workflow generation API backed by Amazon Bedrock Converse, with Amazon Cognito sign-in and per-user workspaces in DynamoDB.
+Description: TaskOps workflow generation API backed by Amazon Bedrock Converse, with Amazon Cognito sign-in and a DynamoDB per-user AI quota.
 
 Parameters:
   AllowedOrigin:
@@ -20,13 +20,13 @@ Parameters:
     Default: 100
     MinValue: 1
     MaxValue: 10000
-    Description: Maximum Bedrock generations per signed-in user per UTC day. Enforced in Lambda so workspace sync does not consume it.
+    Description: Maximum Bedrock generations per signed-in user per UTC day. Enforced in Lambda with DynamoDB.
   ApiDailyQuota:
     Type: Number
     Default: 10000
     MinValue: 1
     MaxValue: 1000000
-    Description: API Gateway usage-plan quota for every route, including workspace sync.
+    Description: API Gateway usage-plan quota for every route.
   AlarmEmail:
     Type: String
     Default: ''
@@ -65,6 +65,13 @@ Resources:
             Type: COGNITO_USER_POOLS
             UserPoolArn: !GetAtt TaskOpsUserPool.Arn
             IdentitySource: method.request.header.Authorization
+
+          SupabaseAuthorizer:
+            FunctionArn: !GetAtt SupabaseAuthFunction.Arn
+            FunctionPayloadType: TOKEN
+            Identity:
+              Header: Authorization
+              ReauthorizeEvery: 0
       GatewayResponses:
         DEFAULT_4XX:
           ResponseParameters:
@@ -125,6 +132,23 @@ Resources:
                 minLength: 1
                 maxLength: 140
 
+  SupabaseAuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-supabase-auth'
+      CodeUri: src/
+      Handler: authorizer.handler
+      Runtime: nodejs22.x
+      Architectures:
+        - arm64
+      MemorySize: 128
+      Timeout: 12
+      Environment:
+        Variables:
+          SUPABASE_URL: 'https://vcvpegkrjrsgadpjpwan.supabase.co'
+          SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_WbjLCEeEfD1ep6Cmj5-HnQ_-rBrT5qa'
+
+
   WorkflowFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -155,8 +179,12 @@ Resources:
               Resource:
                 - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}'
                 - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0'
-        - DynamoDBCrudPolicy:
-            TableName: !Ref TaskOpsStateTable
+        - Statement:
+            - Sid: UpdateGenerationQuota
+              Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+              Resource: !GetAtt TaskOpsStateTable.Arn
         - Statement:
             - Sid: ReadJiraSecret
               Effect: Allow
@@ -172,7 +200,7 @@ Resources:
             Method: post
             Auth:
               ApiKeyRequired: true
-              Authorizer: CognitoAuthorizer
+              Authorizer: SupabaseAuthorizer
             RequestModel:
               Model: WorkflowRequest
               Required: true
@@ -186,7 +214,7 @@ Resources:
             Method: get
             Auth:
               ApiKeyRequired: true
-              Authorizer: CognitoAuthorizer
+              Authorizer: SupabaseAuthorizer
         PutState:
           Type: Api
           Properties:
@@ -195,7 +223,7 @@ Resources:
             Method: put
             Auth:
               ApiKeyRequired: true
-              Authorizer: CognitoAuthorizer
+              Authorizer: SupabaseAuthorizer
         AdjustPlan:
           Type: Api
           Properties:
@@ -204,7 +232,7 @@ Resources:
             Method: post
             Auth:
               ApiKeyRequired: true
-              Authorizer: CognitoAuthorizer
+              Authorizer: SupabaseAuthorizer
             RequestModel:
               Model: AdjustPlanRequest
               Required: true
@@ -218,7 +246,7 @@ Resources:
             Method: post
             Auth:
               ApiKeyRequired: true
-              Authorizer: CognitoAuthorizer
+              Authorizer: SupabaseAuthorizer
 
   WorkflowLogGroup:
     Type: AWS::Logs::LogGroup

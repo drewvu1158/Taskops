@@ -160,7 +160,7 @@ function createOverlay() {
         <header class="head"><div class="logo">T</div><div class="head-copy"><strong>TaskOps</strong><small>Workflow overlay</small></div><button class="theme-toggle" type="button" aria-pressed="false">Dark</button><button class="close" aria-label="Close TaskOps">×</button></header>
         <main class="body">
           <div class="auth" hidden>
-            <p class="intro">Sign in to sync your workflows privately with AWS.</p>
+            <p class="intro">Sign in to use TaskOps AI. Workflows are saved in this browser while cloud sync is being replaced.</p>
             <form class="auth-form auth-signin">
               <input type="email" name="email" required placeholder="you@example.com" autocomplete="email" aria-label="Email">
               <input type="password" name="password" required placeholder="Password" autocomplete="current-password" aria-label="Password">

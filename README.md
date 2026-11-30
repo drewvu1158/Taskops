@@ -4,12 +4,14 @@ TaskOps turns a natural-language goal into an actionable workflow. The local das
 
 ```text
 Dashboard or extension → API Gateway → Lambda → Amazon Bedrock Converse
-                            │            ├─ Cognito user pool (JWT required)
-                            ▼            ├─ DynamoDB per-user workspace
-                  Cognito JWT verify     └─ Jira Cloud (push only, after the secret is set)
+                            │            ├─ DynamoDB daily AI quota
+                            ▼            └─ Jira Cloud (push only, after the secret is set)
+                  Cognito JWT verify
 ```
 
 The deployed model is Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) in `us-east-1`.
+
+Workspace cloud sync is temporarily unavailable during the storage migration. Tasks and profile remain in each browser's local cache. The existing DynamoDB table is retained for the per-user AI quota and to preserve old workspace data; this change does not migrate that data.
 
 ## Prerequisites
 
@@ -56,7 +58,7 @@ cd backend
 cd ..
 ```
 
-The deploy also creates an Amazon Cognito user pool. The dashboard and the extension require sign-in: anyone using TaskOps now creates an account with an email and password, and every workspace (tasks, profile, daily generation quota) stays scoped to that account. New accounts get a verification code by email before the first sign-in.
+The deploy also creates an Amazon Cognito user pool. The dashboard and the extension still require sign-in for AI and Jira requests. New accounts get a verification code by email before the first sign-in. The daily AI generation quota remains per Cognito user; workspace data is saved locally during the storage migration.
 
 ### AWS CloudShell alternative
 
@@ -84,7 +86,7 @@ Open `taskops_dashboard.html` in Chrome. If it was already open, close and reope
 
 Prefer the **Board** tab for a drag-and-drop Kanban view (Not started / In progress / Completed — dropping a card updates its step checkboxes), or open a task and use **Adjust plan with AI** to reshape the plan with an instruction like “make it doable in under 2 hours.”
 
-The request is sent to the deployed API with your Cognito ID token; the browser never receives AWS credentials. Saved tasks and profile sync through `GET/PUT /state`, one workspace per account. This browser keeps a per-user local copy if the API is unreachable. Open a task and choose **Send to Jira** after the Jira secret is configured.
+The request is sent to the deployed API with your Cognito ID token; the browser never receives AWS credentials. `GET/PUT /state` currently returns `STATE_UNAVAILABLE`, while the browser saves tasks and profile locally. Download a backup in Settings before changing devices or clearing browser storage. Open a task and choose **Send to Jira** after the Jira secret is configured.
 
 ## Load and run the Chrome extension
 
@@ -103,7 +105,7 @@ The request is sent to the deployed API with your Cognito ID token; the browser 
 
 After changing extension files, use the circular-arrow **Reload** control on the extension card. The top-left **Update** button on `chrome://extensions` is not the reload control. The extension cannot inject an overlay into restricted pages such as `chrome://extensions`, the Chrome Web Store, or a new-tab page.
 
-The extension asks you to sign in with the same Cognito account as the dashboard the first time it syncs. Its saved workflows are cached per account in `chrome.storage.local`, separate from the dashboard's browser cache.
+The extension asks you to sign in with the same Cognito account as the dashboard. Its saved workflows stay in `chrome.storage.local`, separate from the dashboard's browser cache, while cloud sync is unavailable.
 
 ## Verify the backend locally
 
@@ -122,7 +124,7 @@ CloudWatch alarms for Lambda errors and throttles, the manual AWS Budgets alert,
 ## Security notes
 
 - `taskops-config.js`, `taskops-extension/config.js`, and `backend/deployment-output.json` contain client credentials and are excluded from Git.
-- The API key is visible to this local browser client by design; it is not an AWS access key, and it no longer grants workspace access on its own.
+- The API key is visible to this local browser client by design; it is not an AWS access key, and it does not grant access to the retained workspace data.
 - Every API route requires a Cognito sign-in. Cognito stores and hashes passwords; TaskOps never sees them. ID tokens expire after 60 minutes and are refreshed automatically for 30 days.
-- Workspaces are partitioned by the Cognito `sub` claim in DynamoDB and cached per user in the browser. A user cannot read or write another user's workspace.
-- Rotate the API Gateway key if local configuration files are shared. Workspaces stored before Cognito was added remain under the old partition value and are invisible to signed-in users.
+- Browser caches remain keyed by the Cognito `sub` claim. Cloud workspaces previously saved in DynamoDB remain in the table but are no longer read or written by the `/state` route.
+- Rotate the API Gateway key if local configuration files are shared.

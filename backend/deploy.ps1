@@ -62,8 +62,8 @@ try {
   $UserPoolClientId = & $Aws cloudformation describe-stacks --stack-name $StackName --region $Region --query "Stacks[0].Outputs[?OutputKey=='UserPoolClientId'].OutputValue" --output text
   if (-not $UserPoolId -or -not $UserPoolClientId) { throw 'Unable to read the Cognito outputs from the stack.' }
 
-  $DashboardConfig = "window.TASKOPS_CONFIG = Object.freeze({ apiUrl: '$Endpoint', apiKey: '$ApiKey', cognito: { region: '$Region', userPoolId: '$UserPoolId', clientId: '$UserPoolClientId' } });`n"
-  $ExtensionConfig = "globalThis.TASKOPS_CONFIG = Object.freeze({ apiUrl: '$Endpoint', apiKey: '$ApiKey', cognito: { region: '$Region', userPoolId: '$UserPoolId', clientId: '$UserPoolClientId' } });`n"
+  $DashboardConfig = "window.TASKOPS_CONFIG = Object.freeze({ apiUrl: '$Endpoint', apiKey: '$ApiKey', cognito: { region: '$Region', userPoolId: '$UserPoolId', clientId: '$UserPoolClientId' }, supabase: { url: '$SupabaseUrl', publishableKey: '$SupabasePublishableKey' } });`n"
+  $ExtensionConfig = "globalThis.TASKOPS_CONFIG = Object.freeze({ apiUrl: '$Endpoint', apiKey: '$ApiKey', cognito: { region: '$Region', userPoolId: '$UserPoolId', clientId: '$UserPoolClientId' }, supabase: { url: '$SupabaseUrl', publishableKey: '$SupabasePublishableKey' } });`n"
   Set-Content -Path (Join-Path $PSScriptRoot '..\taskops-config.js') -Value $DashboardConfig -Encoding utf8 -NoNewline
   Set-Content -Path (Join-Path $PSScriptRoot '..\taskops-extension\config.js') -Value $ExtensionConfig -Encoding utf8 -NoNewline
 

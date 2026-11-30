@@ -1,7 +1,7 @@
 import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
-import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 const MODEL_ID = process.env.MODEL_ID || 'us.amazon.nova-2-lite-v1:0';
 const MAX_OUTPUT_TOKENS = Number.parseInt(process.env.MAX_OUTPUT_TOKENS || '1200', 10);
@@ -91,12 +91,20 @@ function routeOf(event) {
 }
 
 function clientId(event) {
-  const claims = event?.requestContext?.authorizer?.claims;
-  const sub = typeof claims?.sub === 'string' ? claims.sub : '';
-  if (/^[A-Za-z0-9-]{1,128}$/.test(sub)) return sub;
-  const value = event?.requestContext?.identity?.apiKeyId;
-  if (typeof value === 'string' && /^[A-Za-z0-9]{1,128}$/.test(value)) return value;
-  return 'local';
+  const authorizer = event?.requestContext?.authorizer;
+
+  // Supabase Lambda authorizer supplies context.sub.
+  // The claims form supports the existing Cognito event format.
+  const sub = authorizer?.sub || authorizer?.claims?.sub;
+
+  if (
+    typeof sub === 'string' &&
+    /^[A-Za-z0-9-]{1,128}$/.test(sub)
+  ) {
+    return sub;
+  }
+
+  throw new Error('The request has no verified user ID.');
 }
 
 function readBody(event, maxBytes) {
@@ -245,14 +253,6 @@ function responseText(result) {
     .join('\n');
 }
 
-function stateTable(documentClient) {
-  const tableName = process.env.STATE_TABLE_NAME;
-  if (!tableName || !documentClient) {
-    throw new IntegrationError('Workspace storage is not configured.', 503, 'STATE_UNAVAILABLE');
-  }
-  return tableName;
-}
-
 function defaultProfile() {
   return { name: 'TaskOps User' };
 }
@@ -362,63 +362,11 @@ export function sanitizeWorkspace(body) {
   return workspace;
 }
 
-function workspaceFromItem(item) {
-  if (!item?.payload) {
-    return { initialized: false, tasks: [], profile: defaultProfile(), revision: 0, updatedAt: null };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(item.payload);
-  } catch {
-    throw new IntegrationError('Stored workspace could not be read.', 500, 'STATE_CORRUPT');
-  }
-  const workspace = sanitizeWorkspace({ tasks: parsed.tasks, profile: parsed.profile || defaultProfile() });
-  return {
-    initialized: true,
-    tasks: workspace.tasks,
-    profile: workspace.profile || defaultProfile(),
-    revision: Number.isFinite(item.revision) ? item.revision : 0,
-    updatedAt: item.updatedAt || null
-  };
-}
-
-async function getWorkspace(documentClient, ownerId) {
-  const tableName = stateTable(documentClient);
-  const result = await documentClient.send(new GetCommand({
-    TableName: tableName,
-    Key: { clientId: ownerId }
-  }));
-  return workspaceFromItem(result.Item);
-}
-
-async function putWorkspace(documentClient, ownerId, body) {
-  const tableName = stateTable(documentClient);
-  const incoming = sanitizeWorkspace(body);
-  const current = await documentClient.send(new GetCommand({
-    TableName: tableName,
-    Key: { clientId: ownerId }
-  }));
-  const existing = current.Item?.payload ? workspaceFromItem(current.Item) : null;
-  const profile = incoming.profile || existing?.profile || defaultProfile();
-  const revision = (Number.isFinite(current.Item?.revision) ? current.Item.revision : 0) + 1;
-  const updatedAt = new Date().toISOString();
-  await documentClient.send(new PutCommand({
-    TableName: tableName,
-    Item: {
-      clientId: ownerId,
-      payload: JSON.stringify({ tasks: incoming.tasks, profile }),
-      revision,
-      updatedAt
-    }
-  }));
-  return { initialized: true, tasks: incoming.tasks, profile, revision, updatedAt };
-}
-
 async function reserveGeneration(documentClient, ownerId) {
   const tableName = process.env.STATE_TABLE_NAME;
   if (!tableName) return;
   if (!documentClient) {
-    throw new IntegrationError('Workspace storage is not configured.', 503, 'STATE_UNAVAILABLE');
+    throw new IntegrationError('AI quota storage is not configured.', 503, 'QUOTA_UNAVAILABLE');
   }
   const day = new Date().toISOString().slice(0, 10);
   const limit = Number.isFinite(DAILY_QUOTA) ? DAILY_QUOTA : 100;
@@ -586,11 +534,13 @@ export function createHandler(bedrockClient, dependencies = {}) {
     if (method === 'OPTIONS') return { statusCode: 204, headers: headers(), body: '' };
 
     try {
-      if (method === 'GET' && resource.endsWith('/state')) {
-        return jsonResponse(200, await getWorkspace(documentClient, clientId(event)));
-      }
-      if (method === 'PUT' && resource.endsWith('/state')) {
-        return jsonResponse(200, await putWorkspace(documentClient, clientId(event), readBody(event, MAX_STATE_BYTES)));
+      if ((method === 'GET' || method === 'PUT') && resource.endsWith('/state')) {
+        return jsonResponse(503, {
+          error: {
+            code: 'STATE_UNAVAILABLE',
+            message: 'Cloud workspace sync is temporarily unavailable. Your workspace is saved on this device.'
+          }
+        });
       }
       if (method === 'POST' && resource.endsWith('/workflow/jira')) {
         const request = parseJiraRequest(event);
