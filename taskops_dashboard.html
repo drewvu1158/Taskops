@@ -157,6 +157,37 @@
     .task-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
     .task-card { display:flex; flex-direction:column; min-height:240px; padding:16px; border:1px solid var(--line); border-radius:4px; background:var(--surface); }
     .task-card:hover { border-color:var(--line-strong); background:var(--surface); }
+    
+/* David - Task card UI improvements */
+.task-card {
+  transition: border-color 0.2s ease,
+              box-shadow 0.2s ease,
+              transform 0.2s ease;
+}
+
+.task-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+}
+
+.task-card:has(.status.completed) {
+  border-left: 4px solid var(--green);
+}
+
+.task-card:has(.status.completed) .progress span {
+  background: var(--green);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-card {
+    transition: none;
+  }
+
+  .task-card:hover {
+    transform: none;
+  }
+}
+
     .card-top { display:flex; justify-content:space-between; align-items:center; gap:12px; }
     .card-kicker { color:var(--faint); font-size:11px; font-weight:500; text-transform:none; }
     .task-icon { width:28px; height:28px; display:grid; place-items:center; border:1px solid var(--line); border-radius:4px; background:var(--surface-2); color:var(--accent); font-family:var(--serif); font-size:13px; font-weight:500; }
@@ -1357,6 +1388,45 @@
         return matchesFilter && (!q||haystack.includes(q));
       });
     }
+    
+let taskSortOrder = 'default';
+
+function sortTaskList(tasks) {
+  const sorted = [...tasks];
+
+  const priorityRank = {
+    high: 3,
+    medium: 2,
+    low: 1
+  };
+
+  switch (taskSortOrder) {
+    case 'priority-high':
+      sorted.sort((a, b) =>
+        (priorityRank[String(b.priority || '').toLowerCase()] || 0) -
+        (priorityRank[String(a.priority || '').toLowerCase()] || 0)
+      );
+      break;
+
+    case 'priority-low':
+      sorted.sort((a, b) =>
+        (priorityRank[String(a.priority || '').toLowerCase()] || 0) -
+        (priorityRank[String(b.priority || '').toLowerCase()] || 0)
+      );
+      break;
+
+    case 'progress-high':
+      sorted.sort((a, b) => progress(b) - progress(a));
+      break;
+
+    case 'progress-low':
+      sorted.sort((a, b) => progress(a) - progress(b));
+      break;
+  }
+
+  return sorted;
+}
+
     function toast(message) {
       const el=document.createElement('div'); el.className='toast'; el.textContent=message;
       document.getElementById('toastRegion').append(el); setTimeout(()=>el.remove(),2800);
@@ -1380,7 +1450,7 @@
       </article>`;
     }
     function dashboardView() {
-      const tasks=relevantTasks();
+      const tasks=sortTaskList(relevantTasks());
       const complete=state.tasks.filter(t=>status(t)==='completed').length;
       const active=state.tasks.filter(t=>status(t)==='active').length;
       const stepsDone=state.tasks.reduce((n,t)=>n+t.steps.filter(s=>s.done).length,0);
@@ -1408,11 +1478,29 @@
       return out.slice(0,3);
     }
     function tasksView() {
-      const tasks=relevantTasks();
+    const tasks=sortTaskList(relevantTasks());
       app.innerHTML=`<section class="view"><h1 class="page-title">Tasks</h1><p class="page-subtitle">Review steps, deadlines, and progress across your workspace.</p>
-        <div class="toolbar"><select class="select" id="statusFilter" aria-label="Filter tasks"><option value="all">All statuses</option><option value="active">In progress</option><option value="planned">Not started</option><option value="completed">Completed</option></select><button class="btn primary" data-create>New task</button></div>
+        <div class="toolbar"><select class="select" id="statusFilter" aria-label="Filter tasks"><option value="all">All statuses</option><option value="active">In progress</option><option value="planned">Not started</option><option value="completed">Completed</option></select>
+<select class="select" id="sortTasks" aria-label="Sort tasks">
+  <option value="default">Default order</option>
+  <option value="priority-high">Highest priority</option>
+  <option value="priority-low">Lowest priority</option>
+  <option value="progress-high">Most progress</option>
+  <option value="progress-low">Least progress</option>
+</select>
+<button class="btn primary" data-create>New task</button></div>
         <div class="list">${tasks.length?tasks.map(t=>`<article class="task-row"><div class="task-icon">${plans[t.category]?.icon||'T'}</div><div><h4>${escapeHtml(t.title)}</h4><p>${escapeHtml(t.description)}</p></div><div class="row-progress"><div class="progress-meta"><span>Progress</span><span>${progress(t)}%</span></div><div class="progress" style="margin-bottom:0"><span style="width:${progress(t)}%"></span></div></div><span class="priority ${t.priority}">${escapeHtml(t.priority)} priority</span><button class="btn small" data-open="${escapeHtml(t.id)}">Open</button></article>`).join(''):'<div class="empty">No tasks match this filter.</div>'}</div></section>`;
       const filter=document.getElementById('statusFilter'); filter.value=state.filter; filter.addEventListener('change',()=>{state.filter=filter.value;render();});
+      
+const sortSelect = document.getElementById('sortTasks');
+
+sortSelect.value = taskSortOrder;
+
+sortSelect.addEventListener('change', () => {
+  taskSortOrder = sortSelect.value;
+  render();
+});
+
     }
     function boardView() {
       const tasks=relevantTasks(true);
