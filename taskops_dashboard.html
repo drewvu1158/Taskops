@@ -1604,6 +1604,7 @@ sortSelect.addEventListener('change', () => {
           if(!backdrop.isConnected)return;
           const category=workflow.category;
           const task={id:uid(),title:String(data.get('title')).trim()||workflow.title,description:goal,category,priority:data.get('priority'),due:data.get('due'),start:data.get('start') || '',created:Date.now(),tools:workflow.tools,resources:workflowResources(workflow,goal),steps:workflow.steps.map(text=>({id:uid(),...unpackStep(text),done:false}))};
+          if (!task.resources.length) task.resourcesPending = true;
           state.tasks.unshift(task); saveState(); close(); render(); toast('AI workflow created.'); openWorkspace(task.id);
         } catch(error) {
           if(error.name!=='AbortError'&&backdrop.isConnected) errorMessage.textContent=error.message||'TaskOps could not generate this workflow.';
@@ -1655,6 +1656,39 @@ sortSelect.addEventListener('change', () => {
         status.textContent = `Opened ${count - remaining.length} of ${count}. To open the rest together, allow pop-ups for this site and click Open remaining. You can also open each card individually.`;
       };
       return reset;
+    }
+    const resourceLookups = new WeakMap();
+    function loadTaskResources(task) {
+      const pending = resourceLookups.get(task);
+      if (pending) return pending;
+      const workspace = state;
+      const owner = readAuth()?.sub;
+      const stillCurrent = () => state === workspace && readAuth()?.sub === owner && workspace.tasks.includes(task);
+      const lookup = apiJson('/workflow/resources', {method:'POST', body:{
+        goal:(task.description || task.title).slice(0,600),
+        steps:task.steps.filter(step=>!step.done).slice(0,30).map(step=>step.text.slice(0,140))
+      }}).then(result => {
+        if (!stillCurrent()) return;
+        const suggestions = workflowResources(result,task.description || task.title);
+        if (!suggestions.length) throw new Error('No relevant pages found. You can try Refresh again.');
+        const saved = task.resources.filter(resource=>resource.source==='User');
+        const urls = new Set(saved.map(resource=>resource.url));
+        for (const resource of suggestions) {
+          if (!urls.has(resource.url)) { saved.push(resource); urls.add(resource.url); }
+        }
+        task.resources = saved;
+        delete task.resourcesPending;
+        saveState();
+        if (state.view === 'resources') resourcesView();
+      }).finally(() => {
+        resourceLookups.delete(task);
+        if (stillCurrent() && task.resourcesPending) {
+          delete task.resourcesPending;
+          saveState();
+        }
+      });
+      resourceLookups.set(task,lookup);
+      return lookup;
     }
     function openWorkspace(id) {
       const task=state.tasks.find(t=>t.id===id); if(!task)return;
@@ -1719,31 +1753,26 @@ sortSelect.addEventListener('change', () => {
         }
       };
       backdrop.querySelector('#addResource').onsubmit=e=>{e.preventDefault();const name=e.target.elements.name.value.trim();const rawUrl=e.target.elements.url.value.trim();try{const url=new URL(rawUrl);if(!['http:','https:'].includes(url.protocol))throw new Error();task.resources.push({id:uid(),name,type:'Custom',url:url.href,description:'Added to this task workspace.',source:'User'});saveState();e.target.reset();renderResources();toast('Resource added.');}catch(_){alert('Enter a valid http or https URL.');}};
-      backdrop.querySelector('#refreshResources').onclick=async event=>{
-        const button=event.currentTarget;
-        button.disabled=true;
-        button.textContent='Finding resources…';
+      const refreshButton=backdrop.querySelector('#refreshResources');
+      async function showResourceLookup() {
+        refreshButton.disabled=true;
+        refreshButton.textContent='Finding resources…';
+        if (!task.resources.length) resourceList.textContent='Finding pages for your task…';
         try {
-          const result=await apiJson('/workflow/resources',{method:'POST',body:{
-            goal:(task.description||task.title).slice(0,600),
-            steps:task.steps.filter(step=>!step.done).slice(0,30).map(step=>step.text.slice(0,140))
-          }});
-          if(!backdrop.isConnected || !state.tasks.includes(task)) return;
-          if(!result.resources?.length) throw new Error('No relevant pages found. Your saved resources were kept.');
-          const suggestions=workflowResources(result,task.description||task.title);
-          const saved=task.resources.filter(resource=>resource.source==='User');
-          const urls=new Set(saved.map(resource=>resource.url));
-          for(const resource of suggestions) {
-            if(!urls.has(resource.url)) { saved.push(resource); urls.add(resource.url); }
-          }
-          task.resources=saved;
-          saveState(); renderResources(); toast('Resource suggestions refreshed.');
+          await loadTaskResources(task);
+          if (backdrop.isConnected) renderResources();
         } catch(error) {
-          toast(error.message||'Resource refresh failed. Try again.');
+          if (backdrop.isConnected) {
+            renderResources();
+            toast(error.message || 'Resource lookup failed. Try Refresh again.');
+          }
         } finally {
-          button.disabled=false; button.textContent='Refresh';
+          refreshButton.disabled=false;
+          refreshButton.textContent='Refresh';
         }
-      };
+      }
+      refreshButton.onclick=showResourceLookup;
+      if (task.resourcesPending || resourceLookups.has(task)) showResourceLookup();
       const close=()=>{backdrop.remove();render();};backdrop.querySelectorAll('[data-close]').forEach(b=>b.onclick=close);backdrop.addEventListener('click',e=>{if(e.target===backdrop)close();});
       backdrop.querySelector('#sendJira').onclick=async()=>{
         if(task.jira?.epicKey&&!confirm(`This task already has Jira epic ${task.jira.epicKey}. Create another?`)) return;
