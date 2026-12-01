@@ -1101,9 +1101,9 @@
       if(!configured()) throw new Error('TaskOps is not configured. Deploy the backend and reload this page.');
       return apiJson('/workflow/jira',{method:'POST',body:{title:task.title,description:task.description||task.goal||'',category:task.category,steps:(task.steps||[]).map(step=>step.text||step)}});
     }
-    function buildResourceKit(goal, category) {
+    function buildResourceKit(goal) {
       const topic=goal.trim().replace(/^(?:I (?:want|need) to\s+)?(?:learn how to|learn about|study)\s+/i,'');
-      const query=encodeURIComponent(topic);
+
       const make=(name,type,url,description)=>({id:uid(),name,type,url,description,source:'Suggested'});
       if (/\b(?:matri(?:x|ces)|matricies)\b/i.test(topic) && /\b(?:add|adding|addition|sum)\b/i.test(topic)) {
         return [
@@ -1111,38 +1111,17 @@
           make('Practice adding and subtracting matrices','Practice','https://www.khanacademy.org/math/precalculus/precalc-matrices/adding-and-subtracting-matrices/e/matrix_addition_and_subtraction','Try the problems on Khan Academy and check your answers.')
         ];
       }
-      const kits={
-        research:[
-          make('Google Scholar search','Research',`https://scholar.google.com/scholar?q=${query}`,'Search Google Scholar for papers and citations about this goal.'),
-          make('Semantic Scholar search','Research',`https://www.semanticscholar.org/search?q=${query}&sort=relevance`,'Search Semantic Scholar for relevant papers and citation context.'),
-          make('Zotero','Organization','https://www.zotero.org/','Save sources, notes, and citations in one library.'),
-          make('Google Docs','Workspace','https://docs.google.com/document/','Draft and collaborate on the final document.')
-        ],
-        study:[
-          make('Khan Academy search','Learning',`https://www.khanacademy.org/search?page_search_query=${query}`,'Search Khan Academy for lessons and practice on this subject.'),
-          make('OpenStax','Reference',`https://openstax.org/search?query=${query}`,'Free, peer-reviewed textbook material.'),
-          make('Quizlet','Practice',`https://quizlet.com/search?query=${query}&type=sets`,'Flashcards and study sets for active recall.'),
-          make('YouTube lesson search','Video',`https://www.youtube.com/results?search_query=${query}%20lesson`,'Search YouTube for lessons and worked examples on this subject.')
-        ],
-        development:[
-          make('MDN search','Documentation',`https://developer.mozilla.org/en-US/search?q=${query}`,'Search MDN for browser and web platform documentation.'),
-          make('GitHub repository search','Examples',`https://github.com/search?q=${query}&type=repositories`,'Search public GitHub repositories for implementation examples.'),
-          make('Stack Overflow search','Troubleshooting',`https://stackoverflow.com/search?q=${query}`,'Search Stack Overflow questions and answers about this goal.'),
-          make('Figma','Design','https://www.figma.com/files/','Design, prototype, and review the interface.')
-        ],
-        planning:[
-          make('Google Calendar','Scheduling','https://calendar.google.com/','Schedule milestones, deadlines, and focus blocks.'),
-          make('Trello','Tracking','https://trello.com/','Track milestones and move work through clear stages.'),
-          make('Google Docs','Workspace','https://docs.google.com/document/','Keep notes, decisions, and deliverables together.'),
-          make('Notion','Organization','https://www.notion.so/','Centralize project notes, references, and status.')
-        ]
-      };
-      return kits[category]||kits.planning;
+      return [];
     }
     function hydrateTask(task) {
       const category=task.category||detectCategory(`${task.title||''} ${task.description||''}`);
       const validResources=Array.isArray(task.resources)
-        ? task.resources.filter(resource=>resource&&resource.name&&resource.url)
+        ? task.resources.filter(resource=>{
+            if (!resource?.name || !resource.url) return false;
+            if (resource.source==='User') return true;
+            return resource.type!=='Search' && !/ search$/i.test(resource.name) &&
+              !(resource.source==='Suggested' && ['Workspace','Scheduling','Tracking','Design','Organization'].includes(resource.type));
+          })
         : null;
       return {
         ...task,
@@ -1153,9 +1132,9 @@
     }
     function workflowResources(workflow, goal) {
       const items=Array.isArray(workflow.resources)?workflow.resources:[];
-      const suggestions=items.filter(item=>item && /^https:\/\//i.test(item.url) && typeof item.query==='string').map(item=>({
-        id:uid(),source:'Workflow',type:item.direct?item.kind:'Search',
-        name:item.direct?item.title:`Search for ${item.kind}: ${item.query}`,
+      const suggestions=items.filter(item=>item && /^https:\/\//i.test(item.url) && item.direct===true && typeof item.title==='string').map(item=>({
+        id:uid(),source:'Workflow',type:item.kind,
+        name:item.title,
         description:item.reason,url:item.url
       }));
       return suggestions.length?suggestions:buildResourceKit(goal,workflow.category);
@@ -1634,6 +1613,49 @@ sortSelect.addEventListener('change', () => {
       });
       setTimeout(()=>document.getElementById('goal').focus(),0);
     }
+    function bindOpenAll(button, status, getResources) {
+      let remaining = [];
+      function reset() {
+        const links = new Set();
+        for (const resource of getResources()) {
+          const url = URL.parse(resource.url);
+          if (url && ['https:', 'http:'].includes(url.protocol)) links.add(url.href);
+        }
+        remaining = [...links];
+        button.disabled = remaining.length === 0;
+        button.textContent = 'Open all';
+        status.textContent = '';
+      }
+      button.onclick = () => {
+        const count = remaining.length;
+        while (remaining.length) {
+          // noreferrer on window.open hides the handle even on success. Open a blank
+          // tab first so we can detect a blocked tab and keep its link for retry.
+          const tab = window.open('about:blank', '_blank');
+          if (!tab) break;
+          try {
+            tab.opener = null;
+            const link = tab.document.createElement('a');
+            link.href = remaining[0];
+            link.rel = 'noreferrer';
+            link.referrerPolicy = 'no-referrer';
+            tab.document.body.append(link);
+            link.click();
+          } catch {
+            tab.close();
+            break;
+          }
+          remaining.shift();
+        }
+        if (!remaining.length) {
+          reset();
+          return;
+        }
+        button.textContent = `Open remaining (${remaining.length})`;
+        status.textContent = `Opened ${count - remaining.length} of ${count}. To open the rest together, allow pop-ups for this site and click Open remaining. You can also open each card individually.`;
+      };
+      return reset;
+    }
     function openWorkspace(id) {
       const task=state.tasks.find(t=>t.id===id); if(!task)return;
       const backdrop=document.createElement('div'); backdrop.className='modal-backdrop'; backdrop.dataset.backdrop='';
@@ -1645,6 +1667,7 @@ sortSelect.addEventListener('change', () => {
         <div class="adjust-plan"><div class="workspace-section-head"><div><h4>Adjust plan with AI</h4><p>Tell TaskOps how to change the plan — e.g. “make it doable in under 2 hours” or “add a research step before drafting.”</p></div></div>
         <form class="adjust-row" id="adjustForm"><input class="field" name="instruction" maxlength="300" placeholder="How should the plan change?" required aria-label="Adjustment instruction"><button class="btn" id="adjustButton" type="submit">Adjust</button></form><p class="form-error" id="adjustError" role="alert"></p></div>
         <div class="workspace-section-head"><div><h4>Resource hub</h4><p>References, tools, and workspaces collected for this task.</p></div><div class="workspace-section-actions"><button class="btn small ghost" id="refreshResources">Refresh</button><button class="btn small" id="openResources">Open all</button></div></div>
+        <div id="resourceOpenStatus" class="muted" role="status"></div>
         <div class="workspace-resource-grid" id="workspaceResources"></div>
         <form class="resource-form" id="addResource"><input class="field" name="name" maxlength="80" placeholder="Resource name" required><input class="field" name="url" type="url" placeholder="https://…" required><button class="btn" type="submit">Add resource</button></form>
         <div class="modal-actions"><button class="btn danger" data-delete-task>Delete task</button><button class="btn" id="sendJira" type="button">${task.jira?.epicKey?`Jira ${escapeHtml(task.jira.epicKey)}`:'Send to Jira'}</button><button class="btn primary" data-close>Done</button></div></div></section>`;
@@ -1653,7 +1676,8 @@ sortSelect.addEventListener('change', () => {
       const resourceList=backdrop.querySelector('#workspaceResources');
       const updateProgress=()=>{const p=progress(task),s=status(task);backdrop.querySelector('#workspacePercent').textContent=p+'%';backdrop.querySelector('#workspaceBar').style.width=p+'%';const badge=backdrop.querySelector('#workspaceStatus');badge.textContent=s==='active'?'In progress':s==='planned'?'Not started':'Completed';badge.className='status '+s;};
       const renderSteps=()=>{list.innerHTML='';task.steps.forEach(step=>{const row=document.createElement('div');row.className='step'+(step.done?' done':'');row.innerHTML=`<input type="checkbox" ${step.done?'checked':''} aria-label="Mark step complete"><input type="text" maxlength="140" aria-label="Step description"><span class="step-time"></span><button class="icon-btn" aria-label="Remove step">×</button>`;row.querySelector('.step-time').textContent = step.timeEstimate || '—'; const text=row.querySelector('input[type=text]');text.value=step.text;row.querySelector('input[type=checkbox]').onchange=e=>{step.done=e.target.checked;saveState();renderSteps();updateProgress();};text.onchange=()=>{if(text.value.trim()){step.text=text.value.trim();saveState();}else{text.value=step.text;}};row.querySelector('button').onclick=()=>{task.steps=task.steps.filter(s=>s.id!==step.id);saveState();renderSteps();updateProgress();};list.append(row);});};
-      const renderResources=()=>{resourceList.innerHTML='';task.resources.forEach(resource=>{const card=document.createElement('article');card.className='workspace-resource';card.innerHTML=`<div><h5>${escapeHtml(resource.name)}</h5><p>${escapeHtml(resource.description||'Saved resource')}</p><div class="workspace-resource-meta">${escapeHtml(resource.type||'Resource')} · ${resource.source==='User'?'Added by you':'Suggested for this task'}</div></div><div class="workspace-resource-actions"><a href="${escapeHtml(resource.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a><button class="icon-btn" aria-label="Remove ${escapeHtml(resource.name)}">×</button></div>`;card.querySelector('button').onclick=()=>{task.resources=task.resources.filter(item=>item.id!==resource.id);saveState();renderResources();};resourceList.append(card);});if(!task.resources.length){resourceList.innerHTML='<div class="empty">No resources saved for this task.</div>';}};
+      const resetOpenAll=bindOpenAll(backdrop.querySelector('#openResources'),backdrop.querySelector('#resourceOpenStatus'),()=>task.resources);
+      const renderResources=()=>{resetOpenAll();resourceList.innerHTML='';task.resources.forEach(resource=>{const card=document.createElement('article');card.className='workspace-resource';card.innerHTML=`<div><h5>${escapeHtml(resource.name)}</h5><p>${escapeHtml(resource.description||'Saved resource')}</p><div class="workspace-resource-meta">${escapeHtml(resource.type||'Resource')} · ${resource.source==='User'?'Added by you':'Suggested for this task'}</div></div><div class="workspace-resource-actions"><a href="${escapeHtml(resource.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a><button class="icon-btn" aria-label="Remove ${escapeHtml(resource.name)}">×</button></div>`;card.querySelector('button').onclick=()=>{task.resources=task.resources.filter(item=>item.id!==resource.id);saveState();renderResources();};resourceList.append(card);});if(!task.resources.length){resourceList.innerHTML='<div class="empty">No recommended pages yet. Choose Refresh to look for sources for this task.</div>';}};
       renderSteps(); renderResources(); updateProgress();
       backdrop.querySelector('#workspaceTitle').onchange=e=>{if(e.target.value.trim()){task.title=e.target.value.trim();saveState();}else e.target.value=task.title;};
       backdrop.querySelector('#addStep').onsubmit=e=>{e.preventDefault();const input=e.target.elements.step;task.steps.push({id:uid(),text:input.value.trim(),done:false});input.value='';saveState();renderSteps();updateProgress();};
@@ -1695,8 +1719,31 @@ sortSelect.addEventListener('change', () => {
         }
       };
       backdrop.querySelector('#addResource').onsubmit=e=>{e.preventDefault();const name=e.target.elements.name.value.trim();const rawUrl=e.target.elements.url.value.trim();try{const url=new URL(rawUrl);if(!['http:','https:'].includes(url.protocol))throw new Error();task.resources.push({id:uid(),name,type:'Custom',url:url.href,description:'Added to this task workspace.',source:'User'});saveState();e.target.reset();renderResources();toast('Resource added.');}catch(_){alert('Enter a valid http or https URL.');}};
-      backdrop.querySelector('#refreshResources').onclick=()=>{const saved=task.resources.filter(resource=>resource.source==='User'||resource.source==='Workflow');task.resources=saved.some(resource=>resource.source==='Workflow')?saved:[...saved,...buildResourceKit(task.description,task.category)];saveState();renderResources();toast('Resource suggestions refreshed.');};
-      backdrop.querySelector('#openResources').onclick=()=>{task.resources.forEach(resource=>window.open(resource.url,'_blank','noopener,noreferrer'));};
+      backdrop.querySelector('#refreshResources').onclick=async event=>{
+        const button=event.currentTarget;
+        button.disabled=true;
+        button.textContent='Finding resources…';
+        try {
+          const result=await apiJson('/workflow/resources',{method:'POST',body:{
+            goal:(task.description||task.title).slice(0,600),
+            steps:task.steps.filter(step=>!step.done).slice(0,30).map(step=>step.text.slice(0,140))
+          }});
+          if(!backdrop.isConnected || !state.tasks.includes(task)) return;
+          if(!result.resources?.length) throw new Error('No relevant pages found. Your saved resources were kept.');
+          const suggestions=workflowResources(result,task.description||task.title);
+          const saved=task.resources.filter(resource=>resource.source==='User');
+          const urls=new Set(saved.map(resource=>resource.url));
+          for(const resource of suggestions) {
+            if(!urls.has(resource.url)) { saved.push(resource); urls.add(resource.url); }
+          }
+          task.resources=saved;
+          saveState(); renderResources(); toast('Resource suggestions refreshed.');
+        } catch(error) {
+          toast(error.message||'Resource refresh failed. Try again.');
+        } finally {
+          button.disabled=false; button.textContent='Refresh';
+        }
+      };
       const close=()=>{backdrop.remove();render();};backdrop.querySelectorAll('[data-close]').forEach(b=>b.onclick=close);backdrop.addEventListener('click',e=>{if(e.target===backdrop)close();});
       backdrop.querySelector('#sendJira').onclick=async()=>{
         if(task.jira?.epicKey&&!confirm(`This task already has Jira epic ${task.jira.epicKey}. Create another?`)) return;

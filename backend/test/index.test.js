@@ -17,6 +17,15 @@ const validWorkflow = {
   ]
 };
 
+const groundedResult = {output:{message:{content:[
+  {text:'Example lesson | Practice with worked examples.'},
+  {citationsContent:{citations:[
+    {location:{web:{url:'https://github.com/search?q=example'}}},
+    {location:{web:{url:'https://example.edu/lesson'}}},
+    {location:{web:{url:'https://example.edu/lesson'}}}
+  ]}}
+]}}};
+
 function event(body) {
   return {
     httpMethod: 'POST',
@@ -29,6 +38,7 @@ test('sends a validated goal through Bedrock Converse and returns TaskOps data',
   let commandInput;
   const bedrock = {
     async send(command) {
+      if (command.input.toolConfig) return groundedResult;
       commandInput = command.input;
       return {
         output: { message: { content: [{ text: JSON.stringify(validWorkflow) }] } },
@@ -44,11 +54,27 @@ test('sends a validated goal through Bedrock Converse and returns TaskOps data',
   const body = JSON.parse(response.body);
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(body.workflow, validWorkflow);
+  const {resources, ...plan} = body.workflow;
+  assert.deepEqual(plan, validWorkflow);
+  assert.deepEqual(resources.map(item => item.url), ['https://example.edu/lesson']);
   assert.deepEqual(body.usage, { inputTokens: 112, outputTokens: 241 });
   assert.equal(commandInput.modelId, 'us.amazon.nova-2-lite-v1:0');
   assert.equal(commandInput.inferenceConfig.maxTokens, 1200);
   assert.match(commandInput.messages[0].content[0].text, /renewable energy/);
+});
+
+test('refresh recommends resources using the existing goal and steps', async () => {
+  const body = {goal:'Learn matrix addition',steps:['Check the dimensions']};
+  const bedrock = {async send(command) {
+    assert.deepEqual(JSON.parse(command.input.messages[0].content[0].text), body);
+    assert.equal(command.input.toolConfig.tools[0].systemTool.name,'nova_grounding');
+    return groundedResult;
+  }};
+  const result = await createHandler(bedrock)({...event(body), resource:'/workflow/resources'});
+  assert.equal(result.statusCode, 200);
+  const [resource] = JSON.parse(result.body).resources;
+  assert.equal(resource.title, 'Example lesson');
+  assert.ok(resource.url.startsWith('https://'));
 });
 
 test('rejects invalid input before invoking Bedrock', async () => {
@@ -372,6 +398,7 @@ test('does not call Jira when the secret is still a placeholder', async () => {
 test('date fields are forwarded and invalid dates are rejected before inference', async () => {
   let calls = 0;
   const handle = createHandler({ async send(command) {
+    if (command.input.toolConfig) return groundedResult;
     calls++;
     const body = JSON.parse(command.input.messages[0].content[0].text);
     assert.equal(body.start, '2026-11-30');

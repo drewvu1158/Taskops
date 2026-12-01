@@ -3,16 +3,6 @@ Transform: AWS::Serverless-2016-10-31
 Description: TaskOps workflow generation API backed by Amazon Bedrock Converse, with Supabase sign-in and a DynamoDB per-user AI quota.
 
 Parameters:
-  BraveSearchApiKey:
-    Type: String
-    Default: ''
-    NoEcho: true
-    Description: Optional web search key for direct resource links.
-  YouTubeApiKey:
-    Type: String
-    Default: ''
-    NoEcho: true
-    Description: Optional YouTube Data API v3 key for tutorial recommendations.
   AllowedOrigin:
     Type: String
     Default: '*'
@@ -188,14 +178,16 @@ Resources:
         Variables:
           ALLOWED_ORIGIN: !Ref AllowedOrigin
           DAILY_QUOTA: !Ref DailyQuota
-          BRAVE_SEARCH_API_KEY: !Ref BraveSearchApiKey
-          YOUTUBE_API_KEY: !Ref YouTubeApiKey
           JIRA_SECRET_ARN: !Ref JiraSecret
           MAX_OUTPUT_TOKENS: !Ref MaxOutputTokens
           MODEL_ID: !Ref ModelId
           STATE_TABLE_NAME: !Ref TaskOpsStateTable
       Policies:
         - Statement:
+            - Sid: FindPublicWebResources
+              Effect: Allow
+              Action: bedrock:InvokeTool
+              Resource: !Sub 'arn:${AWS::Partition}:bedrock::${AWS::AccountId}:system-tool/amazon.nova_grounding'
             - Sid: InvokeTaskOpsModel
               Effect: Allow
               Action:
@@ -245,6 +237,15 @@ Resources:
             RestApiId: !Ref TaskOpsApi
             Path: /state
             Method: put
+            Auth:
+              ApiKeyRequired: true
+              Authorizer: SupabaseAuthorizer
+        RefreshResources:
+          Type: Api
+          Properties:
+            RestApiId: !Ref TaskOpsApi
+            Path: /workflow/resources
+            Method: post
             Auth:
               ApiKeyRequired: true
               Authorizer: SupabaseAuthorizer
