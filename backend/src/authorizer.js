@@ -6,9 +6,9 @@ export async function handler(event) {
     throw new Error('Supabase authorizer is not configured.');
   }
 
-  const authorization = event.authorizationToken || '';
+  const authorization = event?.authorizationToken || '';
 
-  if (!/^Bearer \S+$/i.test(authorization)) {
+  if (typeof authorization !== 'string' || !/^Bearer \S+$/i.test(authorization)) {
     throw new Error('Unauthorized');
   }
 
@@ -17,7 +17,8 @@ export async function handler(event) {
       apikey: publishableKey,
       Authorization: authorization
     },
-    signal: AbortSignal.timeout(8000)
+    signal: AbortSignal.timeout(8000),
+    redirect: 'error'
   });
 
   if (response.status === 401 || response.status === 403) {
@@ -31,7 +32,7 @@ export async function handler(event) {
   const user = await response.json();
 
   if (
-    typeof user.id !== 'string' ||
+    typeof user?.id !== 'string' ||
     !/^[A-Za-z0-9-]{1,128}$/.test(user.id)
   ) {
     throw new Error('Unauthorized');

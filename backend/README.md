@@ -1,23 +1,23 @@
 # TaskOps Bedrock backend
 
-A serverless backend: API Gateway REST API → Lambda → Amazon Bedrock Converse using `us.amazon.nova-2-lite-v1:0` in `us-east-1`. The same Lambda can push a workflow to Jira. End users still sign in with Amazon Cognito; there is no anonymous mode. Cloud workspace sync is temporarily unavailable while storage is being replaced.
+A serverless backend: API Gateway REST API → Lambda → Amazon Bedrock Converse using `us.amazon.nova-2-lite-v1:0` in `us-east-1`. The same Lambda can push a workflow to Jira. End users now sign in with Supabase; there is no anonymous mode. The dashboard and extension store workspaces directly in Supabase, while AWS retains DynamoDB for AI quotas and legacy workspace data.
 
 ```text
 Dashboard or extension → API Gateway → Lambda → Bedrock
                             │            ├─ DynamoDB per-user AI quota
                             ▼            └─ Secrets Manager → Jira Cloud (push only)
-                  Cognito user pool (JWT)
+                  Supabase Lambda authorizer
 ```
 
 ## Security and limits
 
 - Lambda receives Bedrock, DynamoDB, and Secrets Manager access through its IAM execution role; no AWS credentials are sent to either frontend.
-- `POST /workflow`, `POST /workflow/adjust`, `GET/PUT /state`, and `POST /workflow/jira` require both the API Gateway key and a Cognito ID token (`Authorization: Bearer …`). The authorizer validates the JWT at the edge; Lambda uses the token's `sub` claim for the per-user AI quota.
-- The deploy creates a Cognito user pool (`taskops-bedrock-users`) and a public app client (`taskops-bedrock-web`) with `ALLOW_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`. Passwords are managed by Cognito; TaskOps never sees or stores them. Confirmation uses the emailed code flow.
+- `POST /workflow`, `POST /workflow/adjust`, `GET/PUT /state`, and `POST /workflow/jira` require both the API Gateway key and a Supabase access token (`Authorization: Bearer …`). The Lambda authorizer verifies the token with Supabase Auth; the workflow Lambda uses the verified user ID for the per-user AI quota.
+- The template retains the legacy Cognito pool and client, but the API routes use the Supabase authorizer. Supabase Auth manages passwords and email confirmation.
 - The usage plan allows 5 requests/second, burst 10, and 10,000 API calls/day by default.
-- Bedrock generation is capped separately at 100 workflows per Cognito user per UTC day. That counter remains in DynamoDB. The same per-user cap applies to AI plan adjustments via `POST /workflow/adjust`.
+- Bedrock generation is capped separately at 100 workflows per authenticated Supabase user per UTC day. That counter remains in DynamoDB. The same per-user cap applies to AI plan adjustments via `POST /workflow/adjust`.
 - Lambda reserved concurrency is 2. API Gateway and Lambda both validate workflow requests. Goals are 3-600 characters.
-- Bedrock output is capped at 1,200 tokens and then validated into 5-9 steps before it reaches the browser.
+- Bedrock output is capped at 1,200 tokens and then validated into 1–20 steps before it reaches the browser.
 - CORS defaults to `*` because the dashboard currently runs as a local file and the extension has a `chrome-extension://` origin. Set a concrete origin after hosting the dashboard.
 - Generated resource URLs are not accepted from the model. The frontend only shows known tool names and links to real search pages; it does not label fabricated links as search results.
 
@@ -63,7 +63,7 @@ Deploy with a hosted dashboard origin and a lower daily quota when needed:
 
 ## Workspace storage migration
 
-`GET /state` and `PUT /state` currently return HTTP 503 with `STATE_UNAVAILABLE`. Their route contract and the dashboard/extension request helpers remain for the replacement storage implementation. The dashboard saves tasks and profile in `localStorage`; the extension saves tasks in `chrome.storage.local`. These browser caches are separate and still keyed by the Cognito `sub` claim.
+`GET /state` and `PUT /state` currently return HTTP 503 with `STATE_UNAVAILABLE`. This is intentional: clients use Supabase `workspaces` directly. The dashboard and extension keep separate local recovery caches keyed by the Supabase user ID. Supabase must enforce row-level security and unique `user_id` values.
 
 Existing workspace items remain in the DynamoDB table, which is also used for the per-user generation quota. Removing the table resource from the CloudFormation template during a later deploy could delete those old workspace items. Plan a backup or migration before removing the table.
 
@@ -75,9 +75,9 @@ Existing workspace items remain in the DynamoDB table, which is also used for th
 { "plan": { "steps": [{ "text": "...", "done": true }], "tools": ["..."] } }
 ```
 
-Steps are sent to the model as strings labelled `[DONE]` or `[TODO]`, and the model returns them the same way. Lambda strips the label before returning, so the response carries `done` as a boolean instead of leaking marker text into the interface. A `[DONE]` step keeps its original position, and a step's 140-character limit is measured after the label is removed.
+Steps are sent to the model as strings labelled `[DONE]` or `[TODO]`, and the model returns them the same way. Lambda strips the label before returning, so the response carries `done` as a boolean instead of leaking marker text into the interface. A `[DONE]` step keeps its text, time estimate, completion status, and relative order, and a step's 140-character limit is measured after the label is removed.
 
-Model output is validated the same way as workflow generation (5–9 ordered steps, no duplicates, 0–5 tools). Each adjustment consumes one unit of the per-user daily generation cap. In the dashboard this lives under **Adjust plan with AI** inside the task workspace; applying a plan keeps the completion state of finished steps instead of resetting everything.
+Model output is validated for 1–20 ordered steps, no duplicates, and 0–5 tools; new invented steps cannot be marked completed. Date fields are optional, must be real calendar dates, and due cannot precede start. Jira exports over 12 steps are rejected before any issues are created. Each adjustment consumes one unit of the per-user daily generation cap. In the dashboard this lives under **Adjust plan with AI** inside the task workspace; applying a plan keeps the completion state of finished steps instead of resetting everything.
 
 ## Jira export
 

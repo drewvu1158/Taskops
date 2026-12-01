@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: TaskOps workflow generation API backed by Amazon Bedrock Converse, with Amazon Cognito sign-in and a DynamoDB per-user AI quota.
+Description: TaskOps workflow generation API backed by Amazon Bedrock Converse, with Supabase sign-in and a DynamoDB per-user AI quota.
 
 Parameters:
   AllowedOrigin:
@@ -94,6 +94,12 @@ Resources:
               type: string
               minLength: 3
               maxLength: 600
+            start:
+              type: string
+              maxLength: 10
+            due:
+              type: string
+              maxLength: 10
             category:
               type: string
               enum:
@@ -116,6 +122,12 @@ Resources:
             title:
               type: string
               maxLength: 80
+            start:
+              type: string
+              maxLength: 10
+            due:
+              type: string
+              maxLength: 10
             category:
               type: string
               enum:

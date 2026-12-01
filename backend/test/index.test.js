@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHandler, parseWorkflow } from '../src/index.js';
+import { createHandler, parseWorkflow, parseAdjustment, sanitizeWorkspace } from '../src/index.js';
 
 const validWorkflow = {
   title: 'Prepare Renewable Energy Report',
@@ -153,6 +153,7 @@ test('creates a Jira epic and child tasks from a workflow', async () => {
     const response = await createHandler({ send: async () => ({}) }, { secrets, fetch: fetchImpl })({
       httpMethod: 'POST',
       resource: '/workflow/jira',
+      requestContext: { authorizer: { sub: 'user-123' } },
       body: JSON.stringify({
         title: 'Prepare the report',
         description: 'Research and draft it.',
@@ -239,7 +240,7 @@ test('keeps completed steps when the model labels them', async () => {
         output: { message: { content: [{ text: JSON.stringify({
           steps: [
             '[DONE] Review derivatives',
-            '[DONE] List the exam topics and learning objectives',
+            '[TODO] List the exam topics and learning objectives',
             '[TODO] Gather practice problems for limits and derivatives',
             '[TODO] Complete 15 focused derivative problems',
             '[TODO] Run a timed self-test under exam conditions'
@@ -298,7 +299,7 @@ test('measures the 140 character step limit after the completion label', async (
     body: JSON.stringify({
       title: 'Calculus 1 Review',
       category: 'study',
-      steps: ['[DONE] Review derivatives'],
+      steps: [`[DONE] ${longStep}`],
       instruction: 'Make the remaining work more concrete.'
     })
   });
@@ -356,6 +357,7 @@ test('does not call Jira when the secret is still a placeholder', async () => {
     })({
       httpMethod: 'POST',
       resource: '/workflow/jira',
+      requestContext: { authorizer: { sub: 'user-123' } },
       body: JSON.stringify({ title: 'Prepare the report', steps: ['Collect sources'] })
     });
     assert.equal(response.statusCode, 503);
@@ -365,4 +367,59 @@ test('does not call Jira when the secret is still a placeholder', async () => {
     if (previous == null) delete process.env.JIRA_SECRET_ARN;
     else process.env.JIRA_SECRET_ARN = previous;
   }
+});
+
+test('date fields are forwarded and invalid dates are rejected before inference', async () => {
+  let calls = 0;
+  const handle = createHandler({ async send(command) {
+    calls++;
+    const body = JSON.parse(command.input.messages[0].content[0].text);
+    assert.equal(body.start, '2026-11-30');
+    assert.equal(body.due, '2026-12-15');
+    return { output: { message: { content: [{ text: JSON.stringify(validWorkflow) }] } } };
+  }});
+  const base = { goal: 'Prepare report', category: 'research' };
+  assert.equal((await handle(event({ ...base, start: '2026-11-30', due: '2026-12-15' }))).statusCode, 200);
+  for (const dates of [{ start: '2026-02-30' }, { due: {} }, { start: '2026-12-15', due: '2026-11-30' }]) {
+    assert.equal((await handle(event({ ...base, ...dates }))).statusCode, 400);
+  }
+  assert.equal(calls, 1);
+});
+
+test('rejects a generated category different from the explicit selection', async () => {
+  const handle = createHandler({ async send() { return { output: { message: { content: [{ text: JSON.stringify(validWorkflow) }] } } }; } });
+  assert.equal((await handle(event({ goal: 'Prepare report', category: 'study' }))).statusCode, 502);
+});
+
+test('adjustment preserves completed steps, timing and ordering; rejects invented progress and extra tools', () => {
+  const original = ['[DONE] Collect sources [TIME: 30 min]', '[DONE] Draft outline', '[TODO] Write report'];
+  const parse = (steps, tools = []) => parseAdjustment(JSON.stringify({ steps, tools }), original);
+  assert.equal(parse([...original.slice(0, 2), '[DONE] Write report']).steps[2].done, true);
+  for (const steps of [original.slice(1), [original[1], original[0]], ['[TODO] Collect sources [TIME: 30 min]', original[1]], ['[DONE] Collect sources [TIME: 40 min]', original[1]], [...original, '[DONE] Invent evidence']]) {
+    assert.throws(() => parse(steps), /preserve|invented/);
+  }
+  assert.throws(() => parse(original, ['aa','bb','cc','dd','ee','ff']), /tools/);
+});
+
+test('rejects blank and overlong adjustment steps before inference', async () => {
+  const handle = createHandler({ async send() { assert.fail('must not invoke model'); } });
+  for (const step of ['[TODO]', '[TODO] [TIME: 30 min]', '[DONE] ' + 'a'.repeat(200)]) {
+    const response = await handle({ ...event({ instruction: 'Simplify the plan', steps: [step] }), resource: '/workflow/adjust' });
+    assert.equal(response.statusCode, 400);
+  }
+});
+
+test('Jira rejects unauthenticated and oversized requests before reading credentials', async () => {
+  const handle = createHandler({}, { secrets: { async send() { assert.fail('must not access secrets'); } } });
+  const valid = { title: 'Test workflow', steps: ['Collect sources'] };
+  const noAuth = await handle({ httpMethod: 'POST', resource: '/workflow/jira', body: JSON.stringify(valid) });
+  assert.equal(noAuth.statusCode, 401);
+  const oversized = await handle({ ...event({ ...valid, steps: Array.from({ length: 13 }, (_, i) => `Step ${i}`) }), resource: '/workflow/jira' });
+  assert.equal(oversized.statusCode, 400);
+});
+
+test('legacy workspace sanitizer rejects duplicate step identifiers and overflow', () => {
+  const task = { id: 't', title: 'Test task' };
+  assert.throws(() => sanitizeWorkspace({ tasks: [{ ...task, steps: [{ id: 'a', text: 'First' }, { id: 'a', text: 'Second' }] }] }), /unique/);
+  assert.throws(() => sanitizeWorkspace({ tasks: [{ ...task, steps: Array.from({ length: 31 }, () => 'Test') }] }), /30 steps/);
 });
