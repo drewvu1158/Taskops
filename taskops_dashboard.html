@@ -1102,8 +1102,15 @@
       return apiJson('/workflow/jira',{method:'POST',body:{title:task.title,description:task.description||task.goal||'',category:task.category,steps:(task.steps||[]).map(step=>step.text||step)}});
     }
     function buildResourceKit(goal, category) {
-      const query=encodeURIComponent(goal.trim());
+      const topic=goal.trim().replace(/^(?:I (?:want|need) to\s+)?(?:learn how to|learn about|study)\s+/i,'');
+      const query=encodeURIComponent(topic);
       const make=(name,type,url,description)=>({id:uid(),name,type,url,description,source:'Suggested'});
+      if (/\b(?:matri(?:x|ces)|matricies)\b/i.test(topic) && /\b(?:add|adding|addition|sum)\b/i.test(topic)) {
+        return [
+          make('Matrix addition worked example','Lesson','https://www.khanacademy.org/math/precalculus/precalc-matrices/a/adding-and-subtracting-matrices','Check that the dimensions match, then follow the example entry by entry.'),
+          make('Practice adding and subtracting matrices','Practice','https://www.khanacademy.org/math/precalculus/precalc-matrices/adding-and-subtracting-matrices/e/matrix_addition_and_subtraction','Try the problems on Khan Academy and check your answers.')
+        ];
+      }
       const kits={
         research:[
           make('Google Scholar search','Research',`https://scholar.google.com/scholar?q=${query}`,'Search Google Scholar for papers and citations about this goal.'),
@@ -1143,6 +1150,15 @@
         tools:Array.isArray(task.tools)?task.tools:[...(plans[category]?.tools||[])],
         resources:validResources||buildResourceKit(task.description||task.title||'New task',category)
       };
+    }
+    function workflowResources(workflow, goal) {
+      const items=Array.isArray(workflow.resources)?workflow.resources:[];
+      const suggestions=items.filter(item=>item && /^https:\/\//i.test(item.url) && typeof item.query==='string').map(item=>({
+        id:uid(),source:'Workflow',type:item.direct?item.kind:'Search',
+        name:item.direct?item.title:`Search for ${item.kind}: ${item.query}`,
+        description:item.reason,url:item.url
+      }));
+      return suggestions.length?suggestions:buildResourceKit(goal,workflow.category);
     }
     let hadLocal = false;
     const seed = [
@@ -1608,7 +1624,7 @@ sortSelect.addEventListener('change', () => {
           const workflow=await generateWorkflow(goal,requestedCategory,start,due,controller.signal);
           if(!backdrop.isConnected)return;
           const category=workflow.category;
-          const task={id:uid(),title:String(data.get('title')).trim()||workflow.title,description:goal,category,priority:data.get('priority'),due:data.get('due'),start:data.get('start') || '',created:Date.now(),tools:workflow.tools,resources:buildResourceKit(goal,category),steps:workflow.steps.map(text=>({id:uid(),...unpackStep(text),done:false}))};
+          const task={id:uid(),title:String(data.get('title')).trim()||workflow.title,description:goal,category,priority:data.get('priority'),due:data.get('due'),start:data.get('start') || '',created:Date.now(),tools:workflow.tools,resources:workflowResources(workflow,goal),steps:workflow.steps.map(text=>({id:uid(),...unpackStep(text),done:false}))};
           state.tasks.unshift(task); saveState(); close(); render(); toast('AI workflow created.'); openWorkspace(task.id);
         } catch(error) {
           if(error.name!=='AbortError'&&backdrop.isConnected) errorMessage.textContent=error.message||'TaskOps could not generate this workflow.';
@@ -1679,7 +1695,7 @@ sortSelect.addEventListener('change', () => {
         }
       };
       backdrop.querySelector('#addResource').onsubmit=e=>{e.preventDefault();const name=e.target.elements.name.value.trim();const rawUrl=e.target.elements.url.value.trim();try{const url=new URL(rawUrl);if(!['http:','https:'].includes(url.protocol))throw new Error();task.resources.push({id:uid(),name,type:'Custom',url:url.href,description:'Added to this task workspace.',source:'User'});saveState();e.target.reset();renderResources();toast('Resource added.');}catch(_){alert('Enter a valid http or https URL.');}};
-      backdrop.querySelector('#refreshResources').onclick=()=>{const custom=task.resources.filter(resource=>resource.source==='User');task.resources=[...custom,...buildResourceKit(task.description,task.category)];saveState();renderResources();toast('Resource suggestions refreshed.');};
+      backdrop.querySelector('#refreshResources').onclick=()=>{const saved=task.resources.filter(resource=>resource.source==='User'||resource.source==='Workflow');task.resources=saved.some(resource=>resource.source==='Workflow')?saved:[...saved,...buildResourceKit(task.description,task.category)];saveState();renderResources();toast('Resource suggestions refreshed.');};
       backdrop.querySelector('#openResources').onclick=()=>{task.resources.forEach(resource=>window.open(resource.url,'_blank','noopener,noreferrer'));};
       const close=()=>{backdrop.remove();render();};backdrop.querySelectorAll('[data-close]').forEach(b=>b.onclick=close);backdrop.addEventListener('click',e=>{if(e.target===backdrop)close();});
       backdrop.querySelector('#sendJira').onclick=async()=>{

@@ -46,6 +46,9 @@ try {
     --region $Region 2> $PackageLog | Out-Null
   if ($LASTEXITCODE -ne 0) { Get-Content $PackageLog | Write-Error; throw 'CloudFormation packaging failed.' }
 
+  $resourceParameters = @()
+  if ($env:TASKOPS_BRAVE_SEARCH_API_KEY) { $resourceParameters += "BraveSearchApiKey=$env:TASKOPS_BRAVE_SEARCH_API_KEY" }
+  if ($env:TASKOPS_YOUTUBE_API_KEY) { $resourceParameters += "YouTubeApiKey=$env:TASKOPS_YOUTUBE_API_KEY" }
   $DeployLog = Join-Path $PSScriptRoot 'deploy.log'
   & $Aws cloudformation deploy `
     --template-file packaged.yaml `
@@ -53,7 +56,7 @@ try {
     --region $Region `
     --capabilities CAPABILITY_IAM `
     --no-fail-on-empty-changeset `
-    --parameter-overrides "AllowedOrigin=$AllowedOrigin" "DailyQuota=$DailyQuota" "ApiDailyQuota=$ApiDailyQuota" "AlarmEmail=$AlarmEmail" --tags Project=TaskOps 2> $DeployLog
+    --parameter-overrides "AllowedOrigin=$AllowedOrigin" "DailyQuota=$DailyQuota" "ApiDailyQuota=$ApiDailyQuota" "AlarmEmail=$AlarmEmail" @resourceParameters --tags Project=TaskOps 2> $DeployLog
   if ($LASTEXITCODE -ne 0) { Get-Content $DeployLog | Write-Error; throw 'CloudFormation deployment failed.' }
 
   $Endpoint = & $Aws cloudformation describe-stacks --stack-name $StackName --region $Region --query "Stacks[0].Outputs[?OutputKey=='ApiEndpoint'].OutputValue" --output text
