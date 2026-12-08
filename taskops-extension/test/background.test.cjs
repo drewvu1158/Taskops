@@ -91,6 +91,32 @@ test('offline cache is account-scoped; legacy caches are exported without creden
   assert.equal(backup.backup['taskops.supabase.auth.v1'], undefined);
 });
 
+test('a new workflow appends to the newest cloud revision and can be retried safely', async () => {
+  const h = harness();
+  h.login();
+  const task = { id: 'mexico', steps: [{ text: 'Plan itinerary', done: false }] };
+  let row = { tasks: [{ id: 'existing' }], profile: { name: 'Website' }, updated_at: 'rev-1' };
+  h.respond((url, options) => {
+    if (options.method === 'GET') return { status: 200, body: [row] };
+    if (url.includes('updated_at=eq.rev-1')) {
+      row = { ...row, tasks: [...row.tasks, { id: 'dashboard-add' }], updated_at: 'rev-2' };
+      return { status: 200, body: [] };
+    }
+    assert.match(url, /updated_at=eq.rev-2/);
+    const body = JSON.parse(options.body);
+    assert.deepEqual(Object.keys(body), ['tasks']);
+    row = { ...row, ...body, updated_at: 'rev-3' };
+    return { status: 200, body: [row] };
+  });
+  const message = { type: 'TASKOPS_TASK_ADD', userId: 'user-a', task };
+  const result = await h.send(message);
+  assert.equal(result.ok, true);
+  assert.deepEqual(Array.from(result.tasks, item => item.id), ['mexico', 'existing', 'dashboard-add']);
+  assert.equal(result.profile.name, 'Website');
+  assert.equal((await h.send(message)).revision, 'rev-3');
+  assert.equal(h.calls.filter(call => call.method === 'PATCH').length, 2);
+});
+
 test('email-link signup and recovery use Auth endpoints; logout clears local session', async () => {
   const h = harness(); h.login();
   assert.equal((await h.send({ type: 'TASKOPS_SIGN_UP', email: 'a@example.com', password: 'password' })).ok, true);

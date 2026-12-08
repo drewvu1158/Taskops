@@ -54,24 +54,27 @@
 
   async function loadTasks() {
     editable = false;
+    const errorText = host.shadowRoot.querySelector('.create-error');
+    errorText.textContent = '';
     const result = await ext.runtime.sendMessage({ type: 'TASKOPS_STATE_LOAD' });
     if (!result?.ok) {
       tasks = [];
       renderTasks();
       if (result?.authRequired) showAuthScreen(host.shadowRoot, 'signin');
-      throw new Error(result?.error || 'Could not load your workspace.');
+      errorText.textContent = result?.error || 'Could not load your workspace.';
+      throw new Error(errorText.textContent);
     }
     tasks = result.tasks;
     workspaceRevision = result.revision;
     workspaceUserId = result.userId;
     editable = !result.offline;
-    if (result.warning) showNotice(result.warning);
+    if (result.warning) errorText.textContent = result.warning;
   }
 
   function saveTasks() {
     const snapshot = JSON.parse(JSON.stringify(tasks));
     const userId = workspaceUserId;
-    const op = saves.then(async () => {
+    saves = saves.then(async () => {
       if (!editable || workspaceUserId !== userId) throw new Error('Reopen TaskOps to reload the workspace before editing.');
       const result = await ext.runtime.sendMessage({ type: 'TASKOPS_STATE_SAVE', tasks: snapshot, userId, revision: workspaceRevision });
       if (!result?.ok) {
@@ -79,9 +82,7 @@
         throw new Error(result?.error || 'Cloud save failed.');
       }
       workspaceRevision = result.revision;
-    });
-    saves = op.catch(error => { editable = false; showNotice(error.message); });
-    return saves;
+    }).catch(error => { editable = false; showNotice(error.message); });
   }
 
 function createOverlay() {
@@ -213,6 +214,7 @@ function createOverlay() {
             <div class="session" hidden><span class="session-email"></span><button class="link signout" type="button">Sign out</button></div>
             <p class="intro">Describe a goal. Get steps without leaving this page.</p>
             <form class="create"><label for="taskops-goal">What do you need to accomplish?</label><textarea id="taskops-goal" maxlength="500" required placeholder="Research this topic and prepare a summary…"></textarea><button class="button primary" type="submit">Generate workflow</button></form>
+            <p class="create-error auth-error" role="alert"></p>
             <button type="button" class="link export-backup">Download extension backup</button><div class="section"><strong>Saved workflows</strong><span class="count"></span></div><div class="tasks"></div>
           </div>
         </main>
@@ -257,8 +259,14 @@ function createOverlay() {
     const button = root.querySelector('.create button');
     const goal = input.value.trim();
     if (!goal) return;
-    if (!editable) { showNotice('Reopen TaskOps while connected before editing.'); return; }
+    const errorText = root.querySelector('.create-error');
+    if (!editable) {
+      if (!errorText.textContent) errorText.textContent = 'Reopen TaskOps while connected before editing.';
+      return;
+    }
+    errorText.textContent = '';
 
+    const userId = workspaceUserId;
     button.disabled = true;
     button.textContent = 'Generating…';
     try {
@@ -266,7 +274,8 @@ function createOverlay() {
       if (!result?.ok) {
         if (result?.code === 'UNAUTHORIZED') {
           showAuthScreen(root, 'signin');
-          throw new Error('Your session expired. Sign in again.');
+          showAuthError(root, result.error || 'Your session expired. Sign in again.');
+          return;
         }
         throw new Error(result?.error || 'TaskOps could not generate this workflow.');
       }
@@ -274,7 +283,7 @@ function createOverlay() {
       if (!workflow || typeof workflow.title !== 'string' || !Array.isArray(workflow.steps) || !Array.isArray(workflow.tools)) {
         throw new Error('TaskOps received an invalid workflow.');
       }
-      tasks.unshift({
+      const task = {
         id: makeId(),
         title: workflow.title,
         description: goal,
@@ -287,13 +296,21 @@ function createOverlay() {
         tools: workflow.tools,
         steps: workflow.steps.map(unpackStep),
         created: Date.now()
-      });
+      };
+      await saves;
+      if (workspaceUserId !== userId || !editable) throw new Error('Reopen TaskOps before creating a workflow.');
+      editable = false;
+      const saved = await ext.runtime.sendMessage({ type: 'TASKOPS_TASK_ADD', userId, task });
+      if (!saved?.ok) throw new Error(saved?.error || 'Cloud save failed.');
+      if (workspaceUserId !== userId) return;
+      tasks = saved.tasks;
+      workspaceRevision = saved.revision;
+      editable = true;
       input.value = '';
-      await saveTasks();
       renderTasks();
       showNotice('AI workflow generated and saved.');
     } catch (error) {
-      showNotice(error.message || 'TaskOps could not generate this workflow.');
+      errorText.textContent = error.message || 'TaskOps could not save this workflow.';
     } finally {
       button.disabled = false;
       button.textContent = 'Generate workflow';

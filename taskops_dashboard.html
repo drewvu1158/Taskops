@@ -665,7 +665,11 @@
         try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
       }
     }
-    document.querySelectorAll('.theme-toggle').forEach(button => button.addEventListener('click', () => applyTheme(currentTheme() === 'dark' ? 'light' : 'dark')));
+    document.addEventListener('click', event => {
+      if (event.target.closest('.theme-toggle')) {
+        applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+      }
+    });
     applyTheme(currentTheme(), false);
     function readAuth() {
       if (!cachedSession?.user) return null;
@@ -1101,6 +1105,40 @@
       if(!configured()) throw new Error('TaskOps is not configured. Deploy the backend and reload this page.');
       return apiJson('/workflow/jira',{method:'POST',body:{title:task.title,description:task.description||task.goal||'',category:task.category,steps:(task.steps||[]).map(step=>step.text||step)}});
     }
+    const jiraExports = new WeakSet();
+
+    async function exportWorkflowToJira(task, button) {
+      const workspace = state;
+      if (jiraExports.has(workspace)) {
+        toast('A Jira export is already in progress.');
+        return;
+      }
+      if (task.jira?.epicKey && !confirm(`This task already has Jira epic ${task.jira.epicKey}. Create another?`)) return;
+
+      const label = button.textContent;
+      jiraExports.add(workspace);
+      button.disabled = true;
+      button.textContent = 'Sending…';
+      try {
+        const result = await sendToJira(task);
+        if (state !== workspace) return;
+        const savedTask = workspace.tasks.find(item => item.id === task.id);
+        if (savedTask) {
+          savedTask.jira = { epicKey: result.epic.key, url: result.epic.url };
+          saveState();
+        }
+        toast(result.warnings?.length
+          ? `Created ${result.epic.key}, but some steps were not added.`
+          : `Created Jira epic ${result.epic.key}.`);
+      } catch (error) {
+        if (state === workspace) toast(error.message || 'Jira export failed.');
+      } finally {
+        jiraExports.delete(workspace);
+        button.disabled = false;
+        button.textContent = label;
+        updateJiraWorkflowChoices();
+      }
+    }
     function buildResourceKit(goal) {
       const topic=goal.trim().replace(/^(?:I (?:want|need) to\s+)?(?:learn how to|learn about|study)\s+/i,'');
 
@@ -1156,6 +1194,8 @@
     };
     let state = null;
     let dirty = false;
+    let syncedSnapshot = null;
+    let cloudSnapshot;
     let saveTimer;
 
     let changeNumber = 0;
@@ -1174,13 +1214,16 @@
         if (saved && Array.isArray(saved.tasks)) {
           dirty = saved.pendingSync === true;
 
-          return {
+
+          const workspace = {
             ...defaultState,
             ...saved,
             tasks: saved.tasks.map(hydrateTask),
             query: '',
             view: 'dashboard'
           };
+          syncedSnapshot = dirty ? saved.syncBase || null : workspaceSnapshot(workspace);
+          return workspace;
         }
       } catch (error) {
         console.warn('Could not read the local workspace cache.', error);
@@ -1204,13 +1247,40 @@
           JSON.stringify({
             tasks: state.tasks,
             profile: state.profile,
-            pendingSync: dirty
+            pendingSync: dirty,
+            syncBase: dirty ? syncedSnapshot : undefined
           })
         );
       } catch (error) {
         console.error('Could not save the local workspace cache.', error);
         toast('This browser could not save a local backup.');
       }
+    }
+
+    function taskKey(task) {
+      return task.id || JSON.stringify([task.title, task.created]);
+    }
+
+    function workspaceSnapshot(workspace) {
+      return JSON.parse(JSON.stringify({ tasks: workspace.tasks, profile: workspace.profile }));
+    }
+
+    function applyWorkspaceChanges(base, local, remote) {
+      const original = new Map((base?.tasks || []).map(task => [taskKey(task), task]));
+      const tasks = new Map(remote.tasks.map(task => [taskKey(task), task]));
+      const localIds = new Set(local.tasks.map(taskKey));
+
+      for (const id of original.keys()) {
+        if (!localIds.has(id)) tasks.delete(id);
+      }
+      for (const task of local.tasks) {
+        const id = taskKey(task);
+        if (JSON.stringify(task) !== JSON.stringify(original.get(id))) tasks.set(id, task);
+      }
+      return {
+        tasks: [...tasks.values()].sort((a, b) => (b.created || 0) - (a.created || 0)),
+        profile: JSON.stringify(local.profile) !== JSON.stringify(base?.profile) ? local.profile : remote.profile
+      };
     }
 
     function saveState() {
@@ -1225,6 +1295,7 @@
       saveTimer = setTimeout(() => {
         pushRemote().catch(error => {
           console.error('Supabase workspace save failed.', error);
+          showCloudError(error);
           toast(
             'Cloud save failed. Your changes remain on this device. ' +
             'Reconnect and reload to retry.'
@@ -1233,132 +1304,153 @@
       }, 500);
     }
 
-    function pushRemote() {
-      const workspace = state;
-      const userId = readAuth()?.sub;
-      const ready = syncReady;
-
-      if (!workspace || !userId) {
-        return Promise.resolve();
-      }
-
-      const operation = saveQueue
-        .catch(() => {})
-        .then(async () => {
-          await ready;
-
-          while (
-            dirty &&
-            state === workspace &&
-            readAuth()?.sub === userId
-          ) {
-            const savingChange = changeNumber;
-
-            // Copy the data now so edits made during the request
-            // do not change this request's payload.
-            const snapshot = JSON.parse(JSON.stringify({
-              tasks: workspace.tasks,
-              profile: workspace.profile
-            }));
-
-            const session = await currentSession();
-
-            if (
-              session?.user?.id !== userId ||
-              state !== workspace
-            ) {
-              return;
-            }
-
-            const { error } = await supabaseClient
-              .from('workspaces')
-              .upsert(
-                {
-                  user_id: userId,
-                  tasks: snapshot.tasks,
-                  profile: snapshot.profile
-                },
-                {
-                  onConflict: 'user_id'
-                }
-              );
-
-            if (error) throw error;
-
-            if (
-              state !== workspace ||
-              readAuth()?.sub !== userId
-            ) {
-              return;
-            }
-
-            // If another edit happened during this request,
-            // keep saving until the newest version is sent.
-            if (changeNumber === savingChange) {
-              dirty = false;
-            }
-
-            persistLocal();
-          }
-        });
-
-      saveQueue = operation;
-      return operation;
-    }
-
-    async function pullRemote() {
-      const workspace = state;
-      const userId = readAuth()?.sub;
-
-      if (!workspace || !userId) return;
-
+    async function readCloudWorkspace(userId) {
       const { data, error } = await supabaseClient
         .from('workspaces')
         .select('tasks, profile, updated_at')
         .eq('user_id', userId)
         .maybeSingle();
-
       if (error) throw error;
-
-      // Ignore a response belonging to an account/view
-      // that has since been closed.
-      if (
-        state !== workspace ||
-        readAuth()?.sub !== userId
-      ) {
-        return;
+      if (data?.tasks != null && !Array.isArray(data.tasks)) {
+        throw new Error('The cloud workspace has invalid task data.');
       }
-
-      // Keep unsaved local edits instead of replacing them
-      // with the previously saved cloud copy.
-      if (dirty) return;
-
-      if (data) {
-        if (!Array.isArray(data.tasks)) {
-          throw new Error('The cloud workspace has invalid task data.');
-        }
-
-        workspace.tasks = data.tasks.map(hydrateTask);
-
-        workspace.profile =
-          data.profile &&
-          typeof data.profile === 'object' &&
-          !Array.isArray(data.profile)
-            ? data.profile
-            : { ...defaultState.profile };
-
-        persistLocal();
-        setAvatar();
-        render();
-        return;
-      }
-
-      // This account has no cloud workspace yet.
-      // Upload its current local workspace after loading finishes.
-      dirty = true;
-      changeNumber += 1;
-      persistLocal();
+      return {
+        revision: data?.updated_at ?? null,
+        snapshot: JSON.stringify(data),
+        tasks: (data?.tasks || []).map(hydrateTask),
+        profile: data?.profile?.name ? data.profile : { ...defaultState.profile }
+      };
     }
+
+    function pushRemote() {
+      const workspace = state;
+      const userId = readAuth()?.sub;
+      const ready = syncReady;
+      if (!workspace || !userId) return Promise.resolve();
+
+      const stillCurrent = () => state === workspace && readAuth()?.sub === userId;
+      const operation = saveQueue.catch(() => {}).then(async () => {
+        await ready;
+        if (!dirty || !stillCurrent()) return;
+        const session = await currentSession();
+        if (session?.user?.id !== userId || !stillCurrent()) return;
+
+        while (dirty && stillCurrent()) {
+          const savingChange = changeNumber;
+          const snapshot = workspaceSnapshot(workspace);
+          let saved;
+
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            const remote = await readCloudWorkspace(userId);
+            if (!stillCurrent()) return;
+            const changes = applyWorkspaceChanges(syncedSnapshot, snapshot, remote);
+            const query = supabaseClient.from('workspaces');
+            const { data, error } = remote.revision === null
+              ? await query.insert({ user_id: userId, ...changes }).select('updated_at')
+              : await query.update(changes).eq('user_id', userId)
+                .eq('updated_at', remote.revision).select('updated_at');
+            if (error?.code === '23505' && remote.revision === null) continue;
+            if (error) throw error;
+            if (!data?.length) continue;
+            saved = changes;
+            break;
+          }
+          if (!saved) throw new Error('The workspace changed while saving. Try again.');
+          if (!stillCurrent()) return;
+
+          const merged = applyWorkspaceChanges(snapshot, workspace, saved);
+          const existing = new Map(workspace.tasks.map(task => [taskKey(task), task]));
+          workspace.tasks = merged.tasks.map(task => {
+            const current = existing.get(taskKey(task));
+            return JSON.stringify(current) === JSON.stringify(task) ? current : task;
+          });
+          workspace.profile = merged.profile;
+          cloudSnapshot = undefined;
+          syncedSnapshot = workspaceSnapshot(saved);
+          dirty = changeNumber !== savingChange;
+          persistLocal();
+          showCloudResult(saved.tasks.length);
+          updateWorkspaceView();
+        }
+      });
+      saveQueue = operation;
+      return operation;
+    }
+
+    let refreshableWorkspace = null;
+    let refreshingWorkspace = null;
+    let cloudStatus = 'Checking the shared workspace?';
+
+    function setCloudStatus(message) {
+      cloudStatus = message;
+      const status = document.getElementById('accountDetails');
+      if (status) status.textContent = message;
+    }
+
+    function showCloudResult(count) {
+      setCloudStatus(`Cloud connected. ${count} saved workflow${count === 1 ? '' : 's'} as of ${new Date().toLocaleTimeString()}.`);
+    }
+
+    function showCloudError(error) {
+      const message = error?.message || 'Unable to reach Supabase.';
+      setCloudStatus(`Cloud sync failed. ${message}`);
+    }
+
+    function workspaceIsOpen() {
+      return document.querySelector('.modal-backdrop, .dragging');
+    }
+
+    function updateWorkspaceView() {
+      setAvatar();
+      if (state.view === 'settings') updateJiraWorkflowChoices();
+      else if (!workspaceIsOpen()) render();
+    }
+
+    function canRefreshWorkspace() {
+      return state && state === refreshableWorkspace && !document.hidden && !workspaceIsOpen() &&
+        !state.tasks.some(task => resourceLookups.has(task));
+    }
+
+    async function refreshWorkspace() {
+      if (!canRefreshWorkspace() || refreshingWorkspace === state) return;
+      const workspace = state;
+      refreshingWorkspace = workspace;
+      try {
+        if (dirty) await pushRemote();
+        else await pullRemote(true);
+      } catch (error) {
+        console.warn('Could not refresh the workspace.', error);
+        if (state === workspace) showCloudError(error);
+      } finally {
+        if (refreshingWorkspace === workspace) refreshingWorkspace = null;
+      }
+    }
+
+    async function pullRemote(background = false) {
+      const workspace = state;
+      const userId = readAuth()?.sub;
+      const beforeRead = changeNumber;
+      if (!workspace || !userId || dirty) return;
+      const remote = await readCloudWorkspace(userId);
+      if (state !== workspace || readAuth()?.sub !== userId || changeNumber !== beforeRead ||
+          (background && !canRefreshWorkspace())) return;
+      showCloudResult(remote.tasks.length);
+      if (cloudSnapshot === remote.snapshot) return;
+
+      cloudSnapshot = remote.snapshot;
+      if (remote.revision === null && !background && workspace.tasks.length) {
+        // A locally saved workspace can initialize a new cloud row.
+        syncedSnapshot = null;
+        dirty = true;
+      } else {
+        workspace.tasks = remote.tasks;
+        workspace.profile = remote.profile;
+        syncedSnapshot = workspaceSnapshot(remote);
+      }
+      persistLocal();
+      updateWorkspaceView();
+    }
+
     function escapeHtml(value) {
       return String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
     }
@@ -1445,7 +1537,8 @@ function sortTaskList(tasks) {
       </article>`;
     }
     function dashboardView() {
-      const tasks=sortTaskList(relevantTasks());
+      const tasks = relevantTasks(true).sort((a, b) => (b.created || 0) - (a.created || 0));
+      const cards = state.query ? tasks : tasks.slice(0, 6);
       const complete=state.tasks.filter(t=>status(t)==='completed').length;
       const active=state.tasks.filter(t=>status(t)==='active').length;
       const stepsDone=state.tasks.reduce((n,t)=>n+t.steps.filter(s=>s.done).length,0);
@@ -1456,7 +1549,7 @@ function sortTaskList(tasks) {
         <button class="composer" data-create><span class="composer-plus">+</span><span class="composer-copy"><b>Start with a goal</b><span>Describe the outcome. TaskOps will organize the next steps.</span></span><span class="composer-action">Create workflow →</span></button>
         <div class="summary-strip"><div class="summary-item"><strong>${state.tasks.length}</strong><span>Total tasks</span></div><div class="summary-item"><strong>${active}</strong><span>In progress</span></div><div class="summary-item"><strong>${complete}</strong><span>Completed</span></div><div class="summary-item"><strong>${average}%</strong><span>Overall progress</span></div></div>
         <div class="section-head"><div><h3>${state.query?'Search results':'Current work'}</h3><p>${state.query?`Matching “${escapeHtml(state.query)}”`:'Pick up where you left off.'}</p></div><button class="btn small ghost" data-view-jump="tasks">View all</button></div>
-        <div class="task-grid">${tasks.length?tasks.slice(0,6).map(taskCard).join(''):'<div class="empty">No matching tasks. Try another search or create a new task.</div>'}</div>
+        <div class="task-grid">${cards.length?cards.map(taskCard).join(''):'<div class="empty">No matching tasks. Try another search or create a new task.</div>'}</div>
         <div class="panel-grid"><section class="panel"><h4>At a glance</h4><div class="overview-list"><div class="overview-stat"><strong>${stepsDone}</strong><span>Steps finished</span></div><div class="overview-stat"><strong>${average}%</strong><span>Average progress</span></div><div class="overview-stat"><strong>${complete}</strong><span>Tasks completed</span></div></div></section>
         <aside class="panel"><h4>Up next</h4>${recommendations().map(r=>`<div class="suggestion"><span>${r.icon}</span><div><b>${escapeHtml(r.title)}</b><small>${escapeHtml(r.note)}</small></div></div>`).join('')}</aside></div>
       </section>`;
@@ -1548,15 +1641,29 @@ sortSelect.addEventListener('change', () => {
       app.innerHTML=`<section class="view"><h1 class="page-title">Analytics</h1><p class="page-subtitle">Progress across your workspace on this device.</p><div class="analytics-grid"><div class="metric"><span>Tasks</span><strong>${state.tasks.length}</strong></div><div class="metric"><span>Steps completed</span><strong>${doneSteps}</strong></div><div class="metric"><span>Step completion</span><strong>${completion}%</strong></div><div class="metric"><span>Finished tasks</span><strong>${state.tasks.filter(t=>status(t)==='completed').length}</strong></div></div>
         <div class="panel-grid"><section class="panel"><h4>Progress by task</h4>${state.tasks.length?state.tasks.map(t=>`<div style="margin:13px 0"><div class="progress-meta"><span>${escapeHtml(t.title)}</span><span>${progress(t)}%</span></div><div class="progress"><span style="width:${progress(t)}%"></span></div></div>`).join(''):'<div class="empty">No task data yet.</div>'}</section><section class="panel"><h4>Workflow mix</h4>${categories.map(c=>`<div class="suggestion"><span>${plans[c.cat].icon}</span><div><b>${c.cat[0].toUpperCase()+c.cat.slice(1)}</b><small>${c.count} workflow${c.count===1?'':'s'}</small></div></div>`).join('')}</section></div></section>`;
     }
+    function updateJiraWorkflowChoices() {
+      const select = document.getElementById('jiraWorkflow');
+      if (!select) return;
+      const selected = select.value;
+      select.innerHTML = '<option value="">Choose a workflow</option>' + state.tasks.map(task =>
+        `<option value="${escapeHtml(task.id)}">${escapeHtml(task.title)}</option>`
+      ).join('');
+      select.value = state.tasks.some(task => String(task.id) === selected) ? selected : '';
+      select.disabled = state.tasks.length === 0;
+      document.getElementById('settingsSendJira').disabled = !select.value || jiraExports.has(state);
+    }
+
     function settingsView() {
       app.innerHTML=`<section class="view"><h1 class="page-title">Settings</h1><p class="page-subtitle">Account, profile, and backup. This browser currently stores your workspace.</p><div class="settings-grid">
         <section class="setting"><h4>Appearance</h4><p>Choose paper for daytime work or ink for low-light rooms. The choice is stored in this browser.</p><div class="signout-row"><span id="themeModeLabel">Light</span><button class="btn theme-toggle" id="settingsThemeToggle" type="button" aria-pressed="false">Dark</button></div></section>
-        <section class="setting"><h4>Account</h4><p id="accountDetails">Sign-in currently uses Supabase. Cloud workspace sync is unavailable.</p><div class="signout-row"><span id="accountEmail"></span><button class="btn" id="settingsSignOut">Sign out</button></div></section>
+        <section class="setting"><h4>Account</h4><p id="accountDetails" role="status"></p><div class="signout-row"><span id="accountEmail"></span><button class="btn" id="refreshCloud">Check sync</button><button class="btn" id="settingsSignOut">Sign out</button></div></section>
         <section class="setting"><h4>Profile</h4><p>Your initials appear in the application header.</p><div class="form-group"><label for="profileName">Display name</label><input class="field" id="profileName" value="${escapeHtml(state.profile.name)}" maxlength="50"></div><button class="btn primary" id="saveProfile" style="margin-top:12px">Save profile</button></section>
         <section class="setting"><h4>Export workspace</h4><p>Download all tasks, steps, progress, and preferences as JSON.</p><button class="btn" id="exportData">Download backup</button></section>
-        <section class="setting"><h4>Import workspace</h4><p>Restore a TaskOps JSON backup. Imported data replaces the current workspace.</p><input class="field" id="importData" type="file" accept="application/json"></section>
+        <section class="setting"><h4>Jira</h4><form id="jiraExportForm"><div class="form-group"><label for="jiraWorkflow">Workflow</label><select class="select" id="jiraWorkflow" required></select></div><button class="btn" id="settingsSendJira" type="submit" style="margin-top:12px" disabled>Send to Jira</button></form></section>
+        <section class="setting"><h4>Import workspace</h4><p>A dashboard backup replaces your workspace. An extension backup adds missing workflows for this account.</p><input class="field" id="importData" type="file" accept="application/json"></section>
         <section class="setting"><h4>Delete workspace</h4><p>Remove saved tasks from this browser. Existing cloud data is not changed.</p><button class="btn danger" id="clearData">Delete all data</button></section>
       </div></section>`;
+      applyTheme(currentTheme(), false);
       document.getElementById('saveProfile').onclick=()=>{ const value=document.getElementById('profileName').value.trim(); if(value){state.profile.name=value;saveState();setAvatar();toast('Profile saved.');} };
       const auth=readAuth();
       const accountEmail=document.getElementById('accountEmail');
@@ -1564,7 +1671,18 @@ sortSelect.addEventListener('change', () => {
       if(auth?.email){ accountEmail.textContent=auth.email; settingsSignOut.hidden=false; }
       else { accountEmail.textContent='Signed out.'; settingsSignOut.hidden=true; }
       settingsSignOut.onclick=signOut;
+      document.getElementById('accountDetails').textContent = cloudStatus;
+      document.getElementById('refreshCloud').onclick = refreshWorkspace;
       document.getElementById('exportData').onclick=exportData;
+      const jiraWorkflow = document.getElementById('jiraWorkflow');
+      const jiraButton = document.getElementById('settingsSendJira');
+      updateJiraWorkflowChoices();
+      jiraWorkflow.onchange = () => { jiraButton.disabled = !jiraWorkflow.value || jiraExports.has(state); };
+      document.getElementById('jiraExportForm').onsubmit = async event => {
+        event.preventDefault();
+        const task = state.tasks.find(item => String(item.id) === jiraWorkflow.value);
+        if (task) await exportWorkflowToJira(task, jiraButton);
+      };
       document.getElementById('importData').onchange=importData;
       document.getElementById('clearData').onclick=()=>{ if(confirm('Delete every saved TaskOps workflow from this workspace?')){state.tasks=[];saveState();render();toast('Workspace cleared.');} };
     }
@@ -1775,25 +1893,59 @@ sortSelect.addEventListener('change', () => {
       if (task.resourcesPending || resourceLookups.has(task)) showResourceLookup();
       const close=()=>{backdrop.remove();render();};backdrop.querySelectorAll('[data-close]').forEach(b=>b.onclick=close);backdrop.addEventListener('click',e=>{if(e.target===backdrop)close();});
       backdrop.querySelector('#sendJira').onclick=async()=>{
-        if(task.jira?.epicKey&&!confirm(`This task already has Jira epic ${task.jira.epicKey}. Create another?`)) return;
         const button=backdrop.querySelector('#sendJira');
-        button.disabled=true; button.textContent='Sending…';
-        try {
-          const result=await sendToJira(task);
-          task.jira={epicKey:result.epic.key,url:result.epic.url};
-          saveState();
-          button.textContent=`Jira ${result.epic.key}`;
-          toast(result.warnings?.length?`Created ${result.epic.key}, but some steps were not added.`:`Created Jira epic ${result.epic.key}.`);
-        } catch(error) {
-          button.textContent=task.jira?.epicKey?`Jira ${task.jira.epicKey}`:'Send to Jira';
-          toast(error.message||'Jira export failed.');
-        } finally { button.disabled=false; }
+        await exportWorkflowToJira(task, button);
+        button.textContent=task.jira?.epicKey?`Jira ${task.jira.epicKey}`:'Send to Jira';
       };
       backdrop.querySelector('[data-delete-task]').onclick=()=>{if(confirm(`Delete “${task.title}”?`)){state.tasks=state.tasks.filter(t=>t.id!==task.id);saveState();close();toast('Task deleted.');}};
     }
     function deleteTask(id) { const task=state.tasks.find(t=>t.id===id); if(task&&confirm(`Delete “${task.title}”?`)){state.tasks=state.tasks.filter(t=>t.id!==id);saveState();render();toast('Task deleted.');} }
     function exportData() { const blob=new Blob([JSON.stringify({version:1,exportedAt:new Date().toISOString(),tasks:state.tasks,profile:state.profile},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='taskops-backup.json';a.click();URL.revokeObjectURL(a.href);toast('Workspace backup downloaded.'); }
-    function importData(event) { const file=event.target.files[0]; if(!file)return; const reader=new FileReader();reader.onload=()=>{try{const data=JSON.parse(reader.result);if(!Array.isArray(data.tasks))throw new Error();state.tasks=data.tasks.map(hydrateTask);state.profile=data.profile||defaultState.profile;saveState();setAvatar();render();toast('Workspace restored.');}catch(_){alert('That file is not a valid TaskOps backup.');}};reader.readAsText(file); }
+    async function importData(event) {
+      const input = event.target;
+      const file = input.files[0];
+      const workspace = state;
+      const userId = readAuth()?.sub;
+      if (!file || !userId) return;
+
+      try {
+        const data = JSON.parse(await file.text());
+        if (state !== workspace || readAuth()?.sub !== userId) return;
+
+        if (Array.isArray(data?.tasks)) {
+          workspace.tasks = data.tasks.map(hydrateTask);
+          workspace.profile = data.profile || defaultState.profile;
+        } else {
+          const key = 'taskops.overlay.tasks.v1.supabase.' + userId;
+          const records = [data?.[key], data?.[key + '.unsaved']].filter(Boolean);
+          if (!records.length || records.some(record => !Array.isArray(record.tasks))) {
+            alert('Choose a dashboard backup or an extension backup from this account.');
+            return;
+          }
+          const known = new Set(workspace.tasks.map(taskKey));
+          const restored = [];
+          for (const task of records.flatMap(record => record.tasks)) {
+            if (!task?.id || !Array.isArray(task.steps) || known.has(task.id)) continue;
+            known.add(task.id);
+            restored.push(hydrateTask(task));
+          }
+          if (!restored.length) {
+            toast('All backed-up workflows are already in this workspace.');
+            return;
+          }
+          workspace.tasks = [...restored, ...workspace.tasks];
+        }
+
+        saveState();
+        setAvatar();
+        render();
+        toast('Workspace restored.');
+      } catch (error) {
+        alert('That file is not a valid TaskOps backup.');
+      } finally {
+        input.value = '';
+      }
+    }
     function setAvatar() { document.getElementById('avatar').textContent=state.profile.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()||'TO'; }
 
     document.addEventListener('click',e=>{const create=e.target.closest('[data-create]');if(create){openCreate();return;}const open=e.target.closest('[data-open]');if(open){openWorkspace(open.dataset.open);return;}const del=e.target.closest('[data-delete]');if(del){deleteTask(del.dataset.delete);return;}const jump=e.target.closest('[data-view-jump]');if(jump)setView(jump.dataset.viewJump);});
@@ -1811,6 +1963,8 @@ sortSelect.addEventListener('change', () => {
       dirty = false;
       changeNumber = 0;
 
+      syncedSnapshot = null;
+      cloudSnapshot = undefined;
       state = loadState();
       const workspace = state;
 
@@ -1836,8 +1990,10 @@ sortSelect.addEventListener('change', () => {
         setAvatar();
         render();
 
-        syncReady = pullRemote();
-        await syncReady;
+        setCloudStatus('Checking the shared workspace?');
+        const initialSync = pullRemote();
+        syncReady = initialSync.catch(() => {});
+        await initialSync;
 
         if (state === workspace && dirty) {
           await pushRemote();
@@ -1846,6 +2002,7 @@ sortSelect.addEventListener('change', () => {
         console.error('Supabase workspace sync failed.', error);
 
         if (state === workspace) {
+          showCloudError(error);
           toast(
             'Cloud sync failed. Using the copy on this device. ' +
             'Check your connection and reload to retry.'
@@ -1853,8 +2010,13 @@ sortSelect.addEventListener('change', () => {
         }
       } finally {
         loading.remove();
+        if (state === workspace) refreshableWorkspace = workspace;
       }
     }
+
+    window.addEventListener('focus', refreshWorkspace);
+    document.addEventListener('visibilitychange', refreshWorkspace);
+    window.setInterval(refreshWorkspace, 10000);
 
     bindAuth();
 

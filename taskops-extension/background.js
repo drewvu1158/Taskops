@@ -61,6 +61,45 @@ async function load() {
     return { ...cache, userId: s.sub, offline: true, warning: 'Showing cached tasks. Reopen TaskOps when connected before editing.' };
   }
 }
+async function addTask(message) {
+  const s = await session();
+  if (message.userId !== s.sub) throw new Error('Account changed. Reopen TaskOps.');
+  const task = message.task;
+  if (!task?.id || !Array.isArray(task.steps)) throw new Error('Invalid workflow.');
+  const backupKey = `${cacheKey(s)}.unsaved`;
+  await ext.storage.local.set({ [backupKey]: { tasks: [task], at: Date.now() } });
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const rows = await request(workspacePath(s) + '&select=tasks,profile,updated_at', { token: s.accessToken });
+    if (rows.length > 1) throw new Error('This account has multiple cloud workspace rows.');
+    const current = rows[0];
+    const tasks = [task, ...(current?.tasks || [])];
+    const headers = { Prefer: 'return=representation' };
+    let saved = current;
+    if (!current?.tasks?.some(item => item.id === task.id)) {
+      if (current) {
+        const path = workspacePath(s) + '&updated_at=eq.' + encodeURIComponent(current.updated_at);
+        [saved] = await request(path, { method: 'PATCH', token: s.accessToken, body: { tasks }, headers });
+        if (!saved) continue;
+      } else {
+        try {
+          [saved] = await request('/rest/v1/workspaces', {
+            method: 'POST', token: s.accessToken, headers,
+            body: { user_id: s.sub, tasks, profile: { name: 'TaskOps User' } }
+          });
+        } catch (error) {
+          if (error.code === '23505') continue;
+          throw error;
+        }
+      }
+    }
+    const record = { tasks: saved.tasks, profile: saved.profile, revision: saved.updated_at };
+    await ext.storage.local.set({ [cacheKey(s)]: record });
+    await ext.storage.local.remove(backupKey);
+    return record;
+  }
+  throw new Error('The workspace changed while saving. Your workflow is in the extension backup.');
+}
 async function save(message) {
   const s = await session();
   if (message.userId !== s.sub) throw new Error('Account changed. Reopen TaskOps.');
@@ -87,8 +126,14 @@ async function generate(goal) {
   const response = await fetch(c.apiUrl, { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Api-Key': c.apiKey, Authorization: `Bearer ${s.accessToken}` },
     body: JSON.stringify({ goal, category: 'auto' }), signal: AbortSignal.timeout(40000) });
-  const result = await response.json();
-  if (!response.ok) throw new Error(response.status === 401 ? 'AWS rejected the Supabase token. Check the deployed authorizer.' : result?.error?.message || 'AI request failed.');
+  const result = await response.json().catch(() => null);
+  if (response.status === 401) {
+    const error = new Error('Your sign-in was rejected. Sign in to the extension again.');
+    error.code = 'UNAUTHORIZED';
+    throw error;
+  }
+  if (!response.ok) throw new Error(result?.error?.message || result?.message || `AI request failed (HTTP ${response.status}).`);
+  if (!result?.workflow) throw new Error('The AI service returned no workflow. Try again.');
   return { workflow: result.workflow };
 }
 function redirect(path) {
@@ -142,6 +187,7 @@ async function handle(m) {
     }
     case 'TASKOPS_STATE_LOAD': return load();
     case 'TASKOPS_STATE_SAVE': return save(m);
+    case 'TASKOPS_TASK_ADD': return addTask(m);
     case 'TASKOPS_GENERATE': return generate(m.goal);
     case 'TASKOPS_EXPORT_BACKUP': {
       const stored = await ext.storage.local.get(null);
