@@ -25,35 +25,14 @@ The API key is necessarily visible to a browser client. It is written only to gi
 
 ## Deploy
 
-Requires Node.js 22+, AWS CLI v2, and an authenticated AWS account with CloudFormation, IAM, Lambda, API Gateway, S3, Bedrock, DynamoDB, CloudWatch, Secrets Manager, SNS, and Cognito permissions.
+Follow the [main setup guide](../README.md#set-up-taskops) to create a Supabase project, configure the clients, and deploy with PowerShell or CloudShell. The AWS deployment identity needs permissions for CloudFormation, IAM, Lambda, API Gateway, S3, DynamoDB, CloudWatch, Secrets Manager, SNS, and Cognito. The workflow Lambda gets Bedrock access through its execution role.
 
-```powershell
-aws login --region us-east-1
-./deploy.ps1
-```
-
-For access-key or federated shell credentials, use the corresponding AWS CLI authentication flow and verify it first:
-
-```powershell
-aws sts get-caller-identity
-```
-
-The script installs production dependencies, uploads the Lambda bundle to a private deployment bucket, deploys the `taskops-bedrock` CloudFormation stack (including the Cognito user pool and app client), and writes these git-ignored browser configs. Both now include the Cognito `region`, `userPoolId`, and `clientId`:
+The script installs production dependencies, uploads the Lambda bundle to a private deployment bucket, and deploys the `taskops-bedrock` CloudFormation stack. The Supabase URL and publishable key configure the API's Lambda authorizer. PowerShell writes these git-ignored API configs:
 
 - `../taskops-config.js`
 - `../taskops-extension/config.js`
 
-If local Windows Installer is unavailable, upload `taskops-backend.zip` to AWS CloudShell in `us-east-1`, then run:
-
-```bash
-unzip taskops-backend.zip
-cd backend
-bash deploy-cloudshell.sh
-```
-
-Download the generated `deployment-output.json`, use its values (`endpoint`, `apiKey`, `cognitoRegion`, `userPoolId`, `userPoolClientId`) in copies of `taskops-config.example.js` and `taskops-extension/config.example.js`, then delete the downloaded JSON. It contains the client API key.
-
-Deploy with a hosted dashboard origin and a lower daily quota when needed:
+After your initial deployment, run this from `backend` to update a hosted dashboard origin and lower the daily quota.
 
 ```powershell
 ./deploy.ps1 -AllowedOrigin 'https://taskops.example.com' -DailyQuota 50 -ApiDailyQuota 10000 -AlarmEmail 'you@example.com'
@@ -85,22 +64,7 @@ Direction: **push-only**. TaskOps creates a Jira epic and one child task per ste
 
 Bidirectional sync is not implemented. A webhook would need a public callback, a shared secret, and a stable map from Jira issue keys to local step ids. Without that, an inbound transition could overwrite checkbox state the dashboard still owns. Push-only keeps TaskOps as the source of truth and avoids an unauthenticated status writer.
 
-After deploy, replace the generated secret (see the `JiraSecretArn` stack output) with:
-
-```json
-{
-  "baseUrl": "https://your-domain.atlassian.net",
-  "email": "you@example.com",
-  "apiToken": "jira-api-token",
-  "projectKey": "TASK"
-}
-```
-
-```powershell
-aws secretsmanager put-secret-value --secret-id taskops-bedrock/jira --secret-string file://jira.json --region us-east-1
-```
-
-Do not commit `jira.json`. The project should be a Jira Cloud team-managed project, or a company-managed project that accepts `parent` on Task issues under an Epic. `POST /workflow/jira` then creates the epic and steps. The dashboard **Send to Jira** button calls that route.
+Follow [Connect Jira Cloud](../README.md#connect-jira-cloud) to create a token and save the deployment's Jira secret. The stack output `JiraSecretArn` identifies the secret. The dashboard's **Send to Jira** button calls `POST /workflow/jira`. A company-managed space can also work if it accepts `parent` when creating Tasks under an Epic.
 
 CloudFormation does not overwrite `GenerateSecretString` on later deploys, so replacing the secret value survives `./deploy.ps1`.
 

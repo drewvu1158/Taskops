@@ -1,12 +1,12 @@
 # TaskOps extension
 
-The extension uses the same Supabase account and `public.workspaces` table as the website. The table, RLS policies, and `updated_at` trigger from the website storage setup must exist. AI generation still uses the AWS endpoint, which must accept Supabase access tokens.
+Start with the [main setup guide](../README.md#set-up-taskops). The extension uses the same Supabase project and AWS endpoint as the dashboard.
 
 ## Configuration
 
 - `config.js`: existing AWS endpoint and API key. Copy `config.example.js` if missing.
 - `supabase-config.js`: copy `supabase-config.example.js` and supply the website's Supabase URL and publishable key. Never use a service-role/secret key.
-- Optional `dashboardUrl` selects the website URL for email links; otherwise Supabase uses its configured Site URL. The URL must be allowed in Supabase Authentication > URL Configuration. For local recovery links, run `py -m http.server 3000` from the project root and use `http://localhost:3000/taskops_dashboard.html`.
+- Optional `dashboardUrl` sets the redirect URL sent to Supabase Auth. Use the dashboard URL from the [email code setup](../README.md#set-up-email-codes).
 
 The local Supabase configuration was copied from the website during this migration. AWS deploys may rewrite `config.js`, but do not replace `supabase-config.js`.
 
@@ -28,7 +28,7 @@ Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and
 
 ## Accounts and data
 
-Signup and password reset now use typed email codes in both clients. Configure custom SMTP in Supabase and change both **Confirm sign up** and **Reset password** email templates to contain `{{ .Token }}` with no verification link. Keep Confirm email enabled. This works on Supabase Free. The code forms accept 6–10 numeric digits to support the project's configured OTP length.
+Signup and password reset use typed email codes in both clients. Follow [Set up email codes](../README.md#set-up-email-codes). The code forms accept 6–10 numeric digits to support the project's configured OTP length.
 
 Signup verifies `/auth/v1/verify` with type `email` and stores the returned session. Reset verifies with type `recovery`, changes the password through `/auth/v1/user`, and signs out the recovery session. If the password is rejected after code verification, the short-lived recovery session allows retrying without consuming the code again. SMTP credentials belong only in Supabase's dashboard, never extension files. Configure the provider before testing these forms; default link-only emails do not supply a visible code.
 

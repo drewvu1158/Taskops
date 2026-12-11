@@ -9,6 +9,15 @@ param(
   [string]$SupabasePublishableKey = 'sb_publishable_WbjLCEeEfD1ep6Cmj5-HnQ_-rBrT5qa'
 )
 
+$ParameterOverrides = @("AllowedOrigin=$AllowedOrigin", "DailyQuota=$DailyQuota", "ApiDailyQuota=$ApiDailyQuota", "AlarmEmail=$AlarmEmail")
+if ($PSBoundParameters.ContainsKey('SupabaseUrl') -or $PSBoundParameters.ContainsKey('SupabasePublishableKey')) {
+  if (-not $PSBoundParameters.ContainsKey('SupabaseUrl') -or -not $PSBoundParameters.ContainsKey('SupabasePublishableKey') -or
+      [string]::IsNullOrWhiteSpace($SupabaseUrl) -or [string]::IsNullOrWhiteSpace($SupabasePublishableKey)) {
+    throw 'Provide both -SupabaseUrl and -SupabasePublishableKey.'
+  }
+  $ParameterOverrides += @("SupabaseUrl=$SupabaseUrl", "SupabasePublishableKey=$SupabasePublishableKey")
+}
+
 $ErrorActionPreference = 'Continue' # Native aws.exe stderr progress output must not terminate the script; failures are caught via $LASTEXITCODE below.
 $AwsCommand = Get-Command aws -ErrorAction SilentlyContinue
 $Aws = if ($AwsCommand) { $AwsCommand.Source } else { 'C:\Program Files\Amazon\AWSCLIV2\aws.exe' }
@@ -53,7 +62,7 @@ try {
     --region $Region `
     --capabilities CAPABILITY_IAM `
     --no-fail-on-empty-changeset `
-    --parameter-overrides "AllowedOrigin=$AllowedOrigin" "DailyQuota=$DailyQuota" "ApiDailyQuota=$ApiDailyQuota" "AlarmEmail=$AlarmEmail" --tags Project=TaskOps 2> $DeployLog
+    --parameter-overrides @ParameterOverrides --tags Project=TaskOps 2> $DeployLog
   if ($LASTEXITCODE -ne 0) { Get-Content $DeployLog | Write-Error; throw 'CloudFormation deployment failed.' }
 
   $Endpoint = & $Aws cloudformation describe-stacks --stack-name $StackName --region $Region --query "Stacks[0].Outputs[?OutputKey=='ApiEndpoint'].OutputValue" --output text

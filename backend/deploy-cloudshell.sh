@@ -7,6 +7,14 @@ ALLOWED_ORIGIN="${ALLOWED_ORIGIN:-*}"
 DAILY_QUOTA="${DAILY_QUOTA:-100}"
 API_DAILY_QUOTA="${API_DAILY_QUOTA:-10000}"
 ALARM_EMAIL="${ALARM_EMAIL:-}"
+PARAMETER_OVERRIDES=("AllowedOrigin=$ALLOWED_ORIGIN" "DailyQuota=$DAILY_QUOTA" "ApiDailyQuota=$API_DAILY_QUOTA" "AlarmEmail=$ALARM_EMAIL")
+if [[ -n "${SUPABASE_URL:-}" || -n "${SUPABASE_PUBLISHABLE_KEY:-}" ]]; then
+  if [[ -z "${SUPABASE_URL:-}" || -z "${SUPABASE_PUBLISHABLE_KEY:-}" ]]; then
+    printf 'Set both SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY.\n' >&2
+    exit 1
+  fi
+  PARAMETER_OVERRIDES+=("SupabaseUrl=$SUPABASE_URL" "SupabasePublishableKey=$SUPABASE_PUBLISHABLE_KEY")
+fi
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 BUCKET="taskops-deploy-${ACCOUNT_ID}-${REGION}"
 
@@ -34,7 +42,7 @@ aws cloudformation deploy \
   --region "$REGION" \
   --capabilities CAPABILITY_IAM \
   --no-fail-on-empty-changeset \
-  --parameter-overrides "AllowedOrigin=$ALLOWED_ORIGIN" "DailyQuota=$DAILY_QUOTA" "ApiDailyQuota=$API_DAILY_QUOTA" "AlarmEmail=$ALARM_EMAIL" \
+  --parameter-overrides "${PARAMETER_OVERRIDES[@]}" \
   --tags Project=TaskOps
 
 ENDPOINT="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Outputs[?OutputKey=='ApiEndpoint'].OutputValue" --output text)"

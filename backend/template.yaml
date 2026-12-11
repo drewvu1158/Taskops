@@ -2,7 +2,19 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: TaskOps workflow generation API backed by Amazon Bedrock Converse, with Supabase sign-in and a DynamoDB per-user AI quota.
 
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
 Parameters:
+  SupabaseUrl:
+    Type: String
+    Default: 'https://vcvpegkrjrsgadpjpwan.supabase.co'
+    Description: Project URL used to verify Supabase access tokens.
+  SupabasePublishableKey:
+    Type: String
+    Default: 'sb_publishable_WbjLCEeEfD1ep6Cmj5-HnQ_-rBrT5qa'
+    Description: Public API key for the same Supabase project.
   AllowedOrigin:
     Type: String
     Default: '*'
@@ -146,6 +158,11 @@ Resources:
 
   SupabaseAuthFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Verifies the browser's access token with Supabase Auth before API Gateway invokes the workflow Lambda.
+        must:
+          - The URL and publishable key must match the Supabase project used by the clients.
     Properties:
       FunctionName: !Sub '${AWS::StackName}-supabase-auth'
       CodeUri: src/
@@ -157,8 +174,8 @@ Resources:
       Timeout: 12
       Environment:
         Variables:
-          SUPABASE_URL: 'https://vcvpegkrjrsgadpjpwan.supabase.co'
-          SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_WbjLCEeEfD1ep6Cmj5-HnQ_-rBrT5qa'
+          SUPABASE_URL: !Ref SupabaseUrl
+          SUPABASE_PUBLISHABLE_KEY: !Ref SupabasePublishableKey
 
 
   WorkflowFunction:
